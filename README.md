@@ -1,0 +1,59 @@
+# Dual Captions: German + English (v0.1, YouTube)
+
+Shows German captions and English captions together on YouTube. Click any German word to see what it means.
+
+## Install (2 minutes)
+
+1. Unzip `german-captions.zip` somewhere you'll keep it (for example `Documents/german-captions`).
+2. In Chrome, open `chrome://extensions`.
+3. Turn on **Developer mode** (top right).
+4. Click **Load unpacked** and pick the unzipped `german-captions` folder (the one that contains `manifest.json`).
+5. The settings page opens. Add your **DeepL API key** (free at deepl.com/pro-api) for good English. It works without one, using YouTube's machine translation.
+6. Pin the extension (puzzle icon → pin) so the menu is one click away.
+
+## Use it
+
+- Open a YouTube video that has German captions (for example any "Easy German" video) and press play. German appears in white, English in yellow, and YouTube's own captions are hidden.
+- **Click a German word**: the video pauses and a card shows the meaning in this sentence, plus dictionary entries from Wiktionary (base form too, so "ging" also shows "gehen"). Press **☆ Save** to keep it.
+- **Toolbar menu**: turn German or English on or off, change text size, and see the status for the current video.
+- **Videos without German captions**: press **🎤 Live listen** in the menu. The video's audio is transcribed live by Deepgram (needs a Deepgram key in Settings).
+- **Saved words**: Settings → Saved words, with CSV export (works with Anki).
+
+## Study tools
+
+Buttons at the top left of the video, plus keyboard shortcuts: **A** previous line, **D** next line, **S** repeat this line, **Z** slow speed (0.75×), **X** pause after each line, **V** transcript panel (every line, click a time to jump, click a word for its card). In a word card, 🔊 reads the word aloud with your computer's German voice, and the grammar line shows the article, genitive and plural (nouns) or the main verb forms.
+
+## Netflix
+Open any title that has German subtitles (for example the German series *Dark*). Start playing; the extension asks Netflix for its German subtitle file and shows German + English with the same tools as on YouTube. If you reloaded the extension while Netflix was open, reload the Netflix tab once. You don't need to switch Netflix's own subtitles on; the extension hides them while it runs.
+
+## Word colours
+New words that are among the 2000 most common in German film and TV get a blue underline: learn those first. Words you're learning get a yellow highlight. Open a word card and choose New, Learning or Known, or Shift-click a word to mark it known. Saving a word with ☆ marks it as learning. In Settings you can say you already know the most common 100 to 2000 words. Frequency list: FrequencyWords by Hermit Dave (OpenSubtitles 2018), CC BY-SA 4.0.
+
+## Explain a line (free with the Google AI key)
+Press **E** or the ✨ button to explain the current line, or click a word and pick **Explain this sentence**. You get a natural translation, idioms and slang with usage notes, the grammar at work, and the tricky words. Answers are cached, so a line costs one call only once.
+
+## Review saved words
+Save words with the ☆ in the word card. Open the extension menu and press **Review saved words** (the badge shows how many are due). Each card shows the word in the sentence you saw it in; press Space to reveal, then 1 Again, 2 Good, 3 Easy. Spacing works like Anki (1 day, 3 days, then growing). Up to 20 new words a day. The card links back to the moment in the video.
+
+## Who is speaking (auto-captions)
+
+YouTube's auto-generated German captions have no punctuation and no speaker information. With a free **Google AI key** (Settings; or an optional paid Anthropic key), the extension sends the caption text to Gemini (or Claude) in chunks (the part you're watching first). The model adds punctuation and splits it into speaker turns, and the extension puts them back on the video's timeline: each speaker gets their own line with a colored dash, and a quick back-and-forth keeps the previous line on screen. Results are cached per video. Without a key you see YouTube's lines as before.
+
+## How it works
+
+| Part | File |
+| --- | --- |
+| Finds the German caption track and fetches German + YouTube English | `src/inject.js` |
+| Turns caption data into timed lines (also merges word-by-word auto-captions) | `src/captions.js` |
+| Overlay, sync with video, word card | `src/content.js`, `src/overlay.css` |
+| DeepL, Wiktionary, saved words, live listen control | `src/background.js` |
+| Tab audio capture + Deepgram streaming | `src/offscreen.js` |
+| Toolbar menu and settings | `src/popup.*`, `src/options.*` |
+
+DeepL translations are cached per video, so rewatching uses no quota.
+
+## Known limits in v0.4
+
+- YouTube only. Other sites come in step 3.
+- YouTube auto-generated German captions often have no punctuation, so lines are split on pauses and the English is a bit rougher than with hand-made captions.
+- Live listen shows text about 1 second after it's spoken.

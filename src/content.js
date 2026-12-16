@@ -1,0 +1,924 @@
+// Content script (isolated world): draws the dual caption overlay on YouTube and Netflix,
+// keeps it in sync with the video, and shows the word popup.
+(() => {
+  const DC = window.DualCaptions;
+  const FROM_MAIN = 'dual-captions:main';
+  const FROM_CONTENT = 'dual-captions:content';
+
+  const DEFAULTS = { enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', autoPause: false, wordColors: true, knownTop: 0 };
+  let settings = { ...DEFAULTS };
+  const SITE = /(^|\.)netflix\.com$/.test(location.hostname) ? 'netflix' : 'youtube';
+
+  const state = {
+    videoId: null,
+    title: '',
+    status: 'idle', // idle | loading | ready | no-german | error | live
+    message: '',
+    isAuto: false,
+    cues: [],          // [{start, end, text, en}]
+    englishSource: '', // 'deepl' | 'youtube' | ''
+    activeIndex: -2,
+    live: { on: false, interim: [], finals: [] },
+  };
+
+  // ---------- DOM ----------
+  // Build elements without innerHTML (YouTube enforces Trusted Types).
+  function el(tag, cls, children, attrs) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    for (const c of [].concat(children == null ? [] : children)) n.append(c);
+    if (attrs) for (const k in attrs) n.setAttribute(k, attrs[k]);
+    return n;
+  }
+
+  let root, box, badge, popup, tools, panel, panelList;
+
+  function ensureOverlay() {
+    const player = playerEl();
+    if (!player) return false;
+    if (root && root.isConnected && root.parentElement === player) return true;
+    root = document.createElement('div');
+    root.className = 'dc-root dc-site-' + SITE;
+    badge = el('div', 'dc-badge');
+    box = el('div', 'dc-box');
+    tools = buildTools();
+    panelList = el('div', 'dc-plist');
+    panel = el('div', 'dc-panel', [
+      el('div', 'dc-phead', [el('span', '', 'Transcript'), el('button', 'dc-pclose', '✕', { title: 'Close (V)' })]),
+      panelList,
+    ]);
+    panel.style.display = 'none';
+    panel.querySelector('.dc-pclose').addEventListener('click', () => togglePanel(false));
+    ['wheel', 'pointerdown'].forEach((t) => panelList.addEventListener(t, () => { state.panelUserAt = Date.now(); }, { passive: true }));
+    panelList.addEventListener('pointerdown', onPanelPointer);
+    root.append(badge, box, tools, panel);
+    // Keep clicks on captions from pausing/playing the video underneath.
+    ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup'].forEach((t) =>
+      root.addEventListener(t, (e) => e.stopPropagation()));
+    // Act on pointerdown: while the video plays the line can re-render before a full click completes.
+    box.addEventListener('pointerdown', (e) => { if (e.button === 0) onWordClick(e); });
+    player.appendChild(root);
+    applySettings();
+    return true;
+  }
+
+  function applySettings() {
+    document.documentElement.classList.toggle('dc-active', settings.enabled && state.status !== 'no-german' && state.status !== 'idle');
+    if (!root) return;
+    root.style.display = settings.enabled ? '' : 'none';
+    root.style.setProperty('--dc-size', settings.fontSize + 'px');
+    root.classList.toggle('dc-has-cues', state.cues.length > 0 || state.live.on);
+    root.classList.toggle('dc-no-de', !settings.showDe);
+    root.classList.toggle('dc-no-en', !settings.showEn);
+  }
+
+  function setBadge(text, ms) {
+    if (!ensureOverlay()) return;
+    badge.textContent = text || '';
+    badge.style.display = text ? '' : 'none';
+    clearTimeout(setBadge.t);
+    if (text && ms) setBadge.t = setTimeout(() => { badge.style.display = 'none'; }, ms);
+  }
+
+  // ---------- Word status (new / learning / known) and frequency ----------
+  // wordStatus: { lowercased word: 'k' (known) | 'l' (learning) }, kept in chrome.storage.local.
+  let wordStatus = {};
+  const COMMON = 2000; // new words in the 2000 most frequent are worth learning first
+  chrome.storage.local.get('wordStatus', (r) => { wordStatus = r.wordStatus || {}; recolorWords(); });
+
+  function wordKey(token) { return DC.normalizeWord(token).toLowerCase(); }
+  function rankOf(key) { return window.DCFreq ? DCFreq.rank(key) : 0; }
+  function statusOf(key) {
+    const s = wordStatus[key];
+    if (s === 'k' || s === 'l') return s;
+    const r = rankOf(key);
+    if (settings.knownTop && r && r <= settings.knownTop) return 'k';
+    if (/^\d+$/.test(key)) return 'k';
+    return 'n';
+  }
+  function wordClass(key) {
+    if (!settings.wordColors) return 'dc-word';
+    const st = statusOf(key);
+    if (st === 'l') return 'dc-word dc-w-learning';
+    if (st === 'n') { const r = rankOf(key); return 'dc-word dc-w-new' + (r && r <= COMMON ? ' dc-w-common' : ''); }
+    return 'dc-word';
+  }
+  function recolorWords() {
+    if (!root) return;
+    for (const w of root.querySelectorAll('.dc-word')) {
+      const sel = w.classList.contains('dc-sel');
+      w.className = wordClass(wordKey(w.textContent)) + (sel ? ' dc-sel' : '');
+    }
+  }
+  async function setWordStatus(key, st) {
+    const { wordStatus: cur = {} } = await chrome.storage.local.get('wordStatus');
+    if (st === 'n') delete cur[key]; else cur[key] = st;
+    wordStatus = cur;
+    await chrome.storage.local.set({ wordStatus: cur });
+    recolorWords();
+  }
+
+  function germanLine(text) {
+    const line = el('div', 'dc-de');
+    for (const tok of DC.tokenize(text || '')) {
+      line.append(tok.word ? el('span', wordClass(wordKey(tok.text)), tok.text) : tok.text);
+    }
+    return line;
+  }
+
+  // Pair each speaker's German with its English. If the English can't be split
+  // into the same number of turns, show it once under all the German turns.
+  function makeTurns(deText, enText) {
+    const de = DC.splitSpeakers(deText);
+    const en = DC.splitSpeakers(enText);
+    if (de.length <= 1) return { turns: [{ de: de[0] || '', en: enText ? DC.cleanText(enText) : '' }], tail: '' };
+    if (en.length === de.length) return { turns: de.map((d, i) => ({ de: d, en: en[i] })), tail: '' };
+    return { turns: de.map((d) => ({ de: d, en: '' })), tail: DC.cleanText(enText) };
+  }
+
+  // turns: [{de, en}]; several turns mean several people are speaking.
+  function render(turns, tail) {
+    if (!ensureOverlay()) return;
+    box.textContent = '';
+    const multi = turns.length > 1;
+    box.classList.toggle('dc-multi', multi);
+    const one = turns.length === 1 && turns[0].spk != null ? turns[0].spk % 4 : -1;
+    for (let k = 0; k < 4; k++) box.classList.toggle('dc-spk-' + k, k === one);
+    box.classList.remove('dc-anim'); void box.offsetWidth; box.classList.add('dc-anim');
+    turns.forEach((t, i) => {
+      const turn = el('div', 'dc-turn' + (multi ? ' dc-speaker-' + ((t.spk == null ? i : t.spk) % 4) : ''));
+      if (t.de) turn.append(germanLine(t.de));
+      if (t.en) turn.append(el('div', 'dc-en', t.en));
+      if (turn.childNodes.length) box.append(turn);
+    });
+    if (tail) box.append(el('div', 'dc-turn', el('div', 'dc-en', tail)));
+    box.style.visibility = box.childNodes.length ? 'visible' : 'hidden';
+  }
+
+  function show(deText, enText) {
+    const { turns, tail } = makeTurns(deText, enText);
+    render(turns, tail);
+  }
+
+  // ---------- Sync loop ----------
+  function playerEl() {
+    if (SITE === 'youtube') return document.getElementById('movie_player');
+    const v = document.querySelector('.watch-video video, video');
+    return document.querySelector('.watch-video--player-view') || document.querySelector('[data-uia="player"]') || (v && v.parentElement);
+  }
+  function video() {
+    return SITE === 'youtube' ? document.querySelector('#movie_player video') : document.querySelector('.watch-video video, video');
+  }
+  // Netflix's player crashes if its <video> is driven directly, so go through its own API there.
+  function toMain(type, extra) { window.postMessage({ source: FROM_CONTENT, type, ...extra }, location.origin); }
+  function pauseV(v) { if (SITE === 'netflix') toMain('pause'); else v.pause(); }
+  function playV(v) { if (SITE === 'netflix') toMain('play'); else v.play(); }
+
+  function tick() {
+    requestAnimationFrame(tick);
+    if (!settings.enabled || state.live.on || state.status !== 'ready') return;
+    const v = video();
+    if (!v) return;
+    const i = DC.findCue(state.cues, v.currentTime);
+    // Auto-pause: stop shortly before the line ends so it can be replayed or studied.
+    if (settings.autoPause && !v.paused && i >= 0) {
+      const c = state.cues[i];
+      if (state.apDone !== i && v.currentTime >= Math.max(c.start + 0.4, c.end - 0.5)) { state.apDone = i; pauseV(v); }
+    }
+    if (i === state.activeIndex) return;
+    if (i !== state.apDone) state.apDone = -1;
+    state.activeIndex = i;
+    highlightPanel(i);
+    if (i < 0) { show('', ''); return; }
+    const c = state.cues[i];
+    // Only the line being spoken; the speaker shows as a colour accent on the caption.
+    if (c.spk != null) render([{ spk: c.spk, de: c.text, en: c.en || '' }], '');
+    else if (c.enParts) render(c.parts.map((d, k) => ({ de: d, en: c.enParts[k] || '' })), '');
+    else show(c.text, c.en || '');
+  }
+  requestAnimationFrame(tick);
+
+  // ---------- Loading captions ----------
+  function resetForVideo(videoId) {
+    state.videoId = videoId;
+    state.cues = [];
+    state.activeIndex = -2;
+    state.englishSource = '';
+    state.smart = null;
+    state.apDone = -1;
+    closePopup();
+    if (root) { show('', ''); schedulePanel(); }
+  }
+
+  async function onCaptions(msg) {
+    if (msg.videoId !== state.videoId) resetForVideo(msg.videoId);
+    state.isAuto = msg.isAuto;
+    const cues = DC.cuesFromJson3(msg.de, msg.isAuto);
+    if (!cues.length) { state.status = 'error'; state.message = 'German captions were empty'; setBadge('German captions were empty', 5000); return; }
+    // Show YouTube's free English right away, then upgrade to DeepL if configured.
+    const ytEn = msg.en ? DC.alignEnglish(cues, msg.en) : [];
+    cues.forEach((c, i) => { c.en = ytEn[i] || ''; });
+    state.cues = cues;
+    state.englishSource = ytEn.length ? (msg.enSource || 'youtube') : '';
+    state.status = 'ready';
+    state.activeIndex = -2;
+    applySettings();
+    schedulePanel();
+    setBadge(msg.isAuto ? 'Dual captions on (German auto-captions)' : SITE === 'netflix' ? 'Dual captions on (Netflix German subtitles)' : 'Dual captions on', 3000);
+    if (msg.isAuto && settings.smartSpeakers) startSmart(msg.videoId, msg.de, cues);
+
+    // 'YouTube English' only exists on YouTube; elsewhere always translate.
+    if (settings.translator === 'youtube' && msg.en) return;
+    // Netflix's own English subtitles are human translations: keep them unless DeepL is set up.
+    if (msg.enSource === 'netflix' && ytEn.some(Boolean) && !(await send({ type: 'has-deepl' }) || {}).yes) return;
+    const videoId = msg.videoId;
+    // Translate each speaker's part on its own so German and English turns line up.
+    cues.forEach((c) => { c.parts = DC.splitSpeakers(c.text); });
+    const texts = cues.flatMap((c) => c.parts);
+    const req = { type: 'translate-batch', cacheKey: 'v:' + videoId + (msg.isAuto ? ':a' : '') + ':s', texts, allowFallback: true };
+    let res = await send(req);
+    if (!res && state.videoId === videoId) { await new Promise((r) => setTimeout(r, 1500)); res = await send(req); }
+    if (!res && state.videoId === videoId) setBadge('English translation failed to load. Reload the page to try again.', 6000);
+    if (state.videoId !== videoId) return;
+    if (res && res.ok) {
+      let k = 0;
+      cues.forEach((c) => {
+        c.enParts = c.parts.map(() => res.translations[k++] || '');
+        c.en = c.enParts.join(' ');
+      });
+      state.englishSource = res.source || 'deepl';
+      state.activeIndex = -2;
+      schedulePanel();
+    } else if (res && res.error && res.error !== 'no-key') {
+      setBadge('Translation: ' + res.error + (state.englishSource === 'youtube' ? ' (using YouTube English)' : ''), 6000);
+    }
+  }
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || !ev.data || ev.data.source !== FROM_MAIN) return;
+    const msg = ev.data;
+    if (msg.type === 'video') {
+      if (msg.videoId !== state.videoId) resetForVideo(msg.videoId);
+      state.title = msg.title;
+      if (state.live.on) return;
+      if (msg.hasGerman) { state.status = 'loading'; state.message = ''; }
+      else {
+        state.status = 'no-german';
+        state.message = 'This video has no German captions. Use "Live listen" in the extension menu.';
+        ensureOverlay();
+        show('', '');
+        setBadge('No German captions here. Open Dual Captions and press "Live listen".', 6000);
+      }
+      applySettings();
+    } else if (msg.type === 'waiting') {
+      if (!state.live.on && state.status === 'loading') setBadge('German captions will load when the video starts playing', 4000);
+    } else if (msg.type === 'captions') {
+      if (!state.live.on) onCaptions(msg);
+    } else if (msg.type === 'netflix-ttml') {
+      if (!state.live.on) onCaptions({ videoId: msg.videoId, isAuto: false, de: dfxpToEvents(msg.text), en: msg.enText ? dfxpToEvents(msg.enText) : null, enSource: 'netflix' });
+    } else if (msg.type === 'error') {
+      state.status = 'error';
+      state.message = msg.message;
+      setBadge('Dual captions: ' + msg.message, 6000);
+    } else if (msg.type === 'no-video') {
+      state.status = 'idle';
+      applySettings();
+    }
+  });
+
+  // Netflix subtitle files are TTML (IMSC). Sound descriptions like [Musik] are dropped.
+  function dfxpToEvents(xml) {
+    const doc = new DOMParser().parseFromString(xml, 'text/xml');
+    const tt = doc.documentElement;
+    const tick = Number(tt.getAttribute('ttp:tickRate') || tt.getAttributeNS('http://www.w3.org/ns/ttml#parameter', 'tickRate')) || 10000000;
+    const events = [];
+    for (const p of doc.getElementsByTagName('p')) {
+      const start = DC.ttmlTime(p.getAttribute('begin'), tick), end = DC.ttmlTime(p.getAttribute('end'), tick);
+      const lines = [];
+      let cur = '';
+      const walk = (n) => {
+        for (const c of n.childNodes) {
+          if (c.nodeType === 3) cur += c.nodeValue;
+          else if (c.nodeName.toLowerCase().endsWith('br')) { lines.push(cur); cur = ''; }
+          else walk(c);
+        }
+      };
+      walk(p);
+      lines.push(cur);
+      const text = lines.map((l) => l.replace(/\[[^\]]*\]/g, '').replace(/^[-–]?\s*$/, '').trim()).filter(Boolean).join('\n');
+      if (text && end > start) events.push({ tStartMs: Math.round(start * 1000), dDurationMs: Math.round((end - start) * 1000), segs: [{ utf8: text }] });
+    }
+    return { events };
+  }
+
+  // ---------- Speaker structure for auto-captions ----------
+  // A language model reads the caption text in chunks, adds punctuation and splits it into
+  // speaker turns; the result replaces the plain YouTube lines chunk by chunk, starting
+  // with the part being watched.
+  const CHUNK_LINES = 40;
+
+  function startSmart(videoId, json, rawCues) {
+    const lines = DC.asrLineList(json);
+    if (!lines.length) return;
+    state.smart = { videoId, lines, rawCues, chunks: [], busy: false, noKey: false, failed: 0, model: settings.llmModel };
+    const n = Math.ceil(lines.length / CHUNK_LINES);
+    for (let k = 0; k < n; k++) state.smart.chunks.push({ status: 'idle', units: null, turns: null });
+    pumpSmart();
+  }
+
+  function chunkRange(sm, k) {
+    const from = k * CHUNK_LINES, to = Math.min(sm.lines.length, from + CHUNK_LINES);
+    const t0 = k === 0 ? 0 : sm.lines[from][0].start - 0.1;
+    const t1 = to >= sm.lines.length ? Infinity : sm.lines[to][0].start - 0.1;
+    return { from, to, t0, t1 };
+  }
+
+  function currentChunk(sm) {
+    const v = video();
+    const t = v ? v.currentTime : 0;
+    for (let k = sm.chunks.length - 1; k >= 0; k--) if (t >= chunkRange(sm, k).t0) return k;
+    return 0;
+  }
+
+  function rebuildCues() {
+    const sm = state.smart;
+    const out = [];
+    sm.chunks.forEach((c, k) => {
+      const r = chunkRange(sm, k);
+      if (c.status === 'done' && c.units) out.push(...c.units.filter((u) => u.start < r.t1).map((u) => ({ ...u, end: Math.min(u.end, r.t1) })));
+      else out.push(...sm.rawCues.filter((q) => q.start >= r.t0 && q.start < r.t1));
+    });
+    out.sort((a, b) => a.start - b.start);
+    state.cues = out;
+    state.activeIndex = -2;
+    schedulePanel();
+  }
+
+  async function pumpSmart() {
+    const sm = state.smart;
+    if (!sm || sm.busy || sm.noKey || state.videoId !== sm.videoId || state.live.on) return;
+    if (sm.waitUntil && Date.now() < sm.waitUntil) return;
+    const cur = currentChunk(sm);
+    const order = [cur, cur + 1, cur + 2, cur - 1, cur + 3, cur + 4];
+    const k = order.find((x) => x >= 0 && x < sm.chunks.length && sm.chunks[x].status === 'idle');
+    if (k === undefined) return;
+    sm.busy = true;
+    const chunk = sm.chunks[k];
+    chunk.status = 'busy';
+    try {
+      const r = chunkRange(sm, k);
+      const prev = sm.chunks[k - 1];
+      const prompt = DC.buildChunkPrompt(sm.lines, r.from, r.to, prev && prev.turns);
+      const res = await send({ type: 'llm-turns', cacheKey: sm.videoId + ':' + r.from, system: prompt.system, user: prompt.user, model: sm.model });
+      if (state.smart !== sm) return;
+      if (!res || !res.ok) {
+        chunk.status = 'idle';
+        if (res && res.error === 'no-key') {
+          sm.noKey = true;
+          setBadge('Add a free Google AI key in Settings to show who is speaking', 9000);
+        } else if (res && res.error === 'rate-limited') {
+          // Free tiers allow only a few requests a minute: wait and retry, don't give up.
+          sm.waitUntil = Date.now() + 30000;
+          if (!sm.warnedRate) { sm.warnedRate = true; setBadge('Speaker structure is waiting for the free API limit (retrying)', 6000); }
+        } else {
+          sm.failed++;
+          if (sm.failed === 1) setBadge('Speaker structure: ' + ((res && res.error) || 'failed') + ' (showing YouTube lines)', 8000);
+          if (sm.failed >= 3) sm.noKey = true; // stop retrying
+        }
+        return;
+      }
+      const turns = DC.parseTurns(res.text);
+      if (!turns) { chunk.status = 'error'; return; }
+      const words = sm.lines.slice(r.from, r.to).flat();
+      chunk.units = DC.unitsFromAligned(DC.alignTurns(words, turns));
+      chunk.turns = turns;
+      chunk.status = 'done';
+      // Cues are visible right away; English follows once translated.
+      rebuildCues();
+      // Translate whole sentences, so a sentence split over two lines gets one correct English.
+      const sentences = [...new Set(chunk.units.map((u) => u.sentence))];
+      const tr = await send({ type: 'translate-batch', cacheKey: 'v:' + sm.videoId + ':s' + r.from + ':' + sm.model, texts: sentences, allowFallback: true });
+      if (state.smart !== sm) return;
+      if (tr && tr.ok) chunk.units.forEach((u) => { u.en = tr.translations[sentences.indexOf(u.sentence)] || ''; });
+      rebuildCues();
+    } catch (e) {
+      chunk.status = 'error';
+    } finally {
+      sm.busy = false;
+    }
+    pumpSmart();
+  }
+  setInterval(pumpSmart, 1500);
+
+  // ---------- Live listening (speech-to-text) ----------
+  // Deepgram labels every word with a speaker number. We turn that into speaker turns,
+  // keep the last few on screen, and merge neighbouring pieces from the same speaker
+  // into one line so a sentence is never split across two lines.
+  const LIVE_KEEP_MS = 7000;
+  let liveTimer = null;
+
+  function turnsFromWords(words, transcript) {
+    if (!words || !words.length) return transcript ? [{ spk: 0, text: DC.cleanText(transcript) }] : [];
+    const out = [];
+    for (const w of words) {
+      const last = out[out.length - 1];
+      if (last && last.spk === w.s) last.text += ' ' + w.w; else out.push({ spk: w.s, text: w.w });
+    }
+    return out;
+  }
+
+  function liveRender() {
+    const now = Date.now();
+    const items = state.live.finals.filter((t) => now - t.at < LIVE_KEEP_MS).slice(-3)
+      .concat(state.live.interim);
+    const merged = [];
+    for (const t of items) {
+      const last = merged[merged.length - 1];
+      if (last && last.spk === t.spk) { last.de += ' ' + t.text; last.en = [last.en, t.en].filter(Boolean).join(' '); }
+      else merged.push({ spk: t.spk, de: t.text, en: t.en || '' });
+    }
+    const shown = merged.slice(-3);
+    if (shown.some((t) => !t.en) && shown.length) {
+      // English not ready yet: show an ellipsis for finished turns only.
+      shown.forEach((t) => { if (!t.en) t.en = '…'; });
+    }
+    render(shown, '');
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => { if (state.live.on && !state.live.interim.length) { state.live.finals = []; render([], ''); } }, LIVE_KEEP_MS);
+  }
+
+  let interimBusy = false, interimLast = 0;
+  async function translateInterim() {
+    const now = Date.now();
+    if (interimBusy || now - interimLast < 500) return;
+    interimBusy = true; interimLast = now;
+    const snap = state.live.interim.map((t) => t.text);
+    try {
+      const res = await send({ type: 'translate-batch', texts: snap, free: true });
+      if (res && res.ok && state.live.on && state.live.interim.length) {
+        state.live.interim.forEach((t, i) => { if (snap[i] === t.text || !t.en) t.en = res.translations[i] || t.en; });
+        liveRender();
+      }
+    } finally { interimBusy = false; }
+    // Text may have changed while we waited: catch up once.
+    if (state.live.on && state.live.interim.some((t, i) => t.text !== snap[i])) setTimeout(translateInterim, 150);
+  }
+
+  async function onAsr(msg) {
+    if (!state.live.on) return;
+    const turns = turnsFromWords(msg.words, DC.cleanText(msg.transcript));
+    if (!msg.isFinal) {
+      // Keep any English we already have for the same text, then refresh it in the background.
+      const old = state.live.interim;
+      state.live.interim = turns.map((t, i) => ({ ...t, en: old[i] && old[i].spk === t.spk ? old[i].en : '' }));
+      liveRender();
+      translateInterim();
+      return;
+    }
+    const oldInterim = state.live.interim;
+    state.live.interim = [];
+    if (!turns.length) { liveRender(); return; }
+    const now = Date.now();
+    const added = [];
+    turns.forEach((t, i) => {
+      // Keep the English we showed while they were speaking until the better one arrives.
+      const guess = oldInterim[i] && oldInterim[i].spk === t.spk ? oldInterim[i].en || '' : '';
+      const prev = state.live.finals[state.live.finals.length - 1];
+      // Same speaker continuing within 2 seconds: extend their line instead of starting a new one.
+      if (prev && prev.spk === t.spk && now - prev.at < 2000 && !added.length) {
+        prev.text += ' ' + t.text; prev.at = now; prev.en = [prev.en, guess].filter(Boolean).join(' '); added.push(prev);
+      } else { const n = { spk: t.spk, text: t.text, en: guess, at: now }; state.live.finals.push(n); added.push(n); }
+    });
+    if (state.live.finals.length > 6) state.live.finals.splice(0, state.live.finals.length - 6);
+    liveRender();
+    const res = await send({ type: 'translate-batch', texts: added.map((t) => t.text), allowFallback: true });
+    added.forEach((t, i) => { t.en = res && res.ok ? res.translations[i] : '\u2009'; }); // thin space: no '…' placeholder
+    if (!(res && res.ok) && Date.now() - (state.live.errAt || 0) > 30000) {
+      state.live.errAt = Date.now();
+      setBadge('English unavailable: ' + ((res && res.error) || 'no answer'), 6000);
+    }
+    liveRender();
+  }
+
+  function setLive(on) {
+    state.live = { on, interim: [], finals: [] };
+    clearTimeout(liveTimer);
+    ensureOverlay();
+    if (on) { state.status = 'live'; document.documentElement.classList.add('dc-active'); show('', ''); setBadge('Listening for German speech…', 4000); }
+    else { state.status = state.cues.length ? 'ready' : 'idle'; state.activeIndex = -2; show('', ''); setBadge('Live listening stopped', 2500); applySettings(); }
+  }
+
+  // ---------- Study tools: line navigation, replay, slow speed, transcript, pronunciation ----------
+  function lastCueIndex(t) {
+    const cues = state.cues;
+    let lo = 0, hi = cues.length - 1, ans = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (cues[mid].start <= t + 0.05) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+    return ans;
+  }
+
+  function seekTo(t, play) {
+    const v = video();
+    if (!v) return;
+    if (SITE === 'netflix') toMain('seek', { time: t }); else v.currentTime = Math.max(0, t);
+    state.apDone = -1;
+    if (play) playV(v);
+  }
+
+  function goLine(delta) {
+    const v = video();
+    if (!v || !state.cues.length) return;
+    const i = lastCueIndex(v.currentTime);
+    let j;
+    if (delta < 0) j = i >= 0 && v.currentTime - state.cues[i].start > 1.5 ? i : Math.max(0, i - 1);
+    else j = Math.min(state.cues.length - 1, i + 1);
+    seekTo(state.cues[j].start, true);
+  }
+
+  function repeatLine() {
+    const v = video();
+    if (!v || !state.cues.length) return;
+    const i = lastCueIndex(v.currentTime);
+    if (i >= 0) seekTo(state.cues[i].start, true);
+  }
+
+  function toggleSlow() {
+    const v = video();
+    if (!v) return;
+    v.playbackRate = v.playbackRate === 1 ? 0.75 : 1;
+    setBadge(v.playbackRate === 1 ? 'Normal speed' : 'Slow speed (0.75×)', 1800);
+    syncToolButtons();
+  }
+
+  function toggleAutoPause() {
+    chrome.storage.sync.set({ autoPause: !settings.autoPause });
+    settings.autoPause = !settings.autoPause;
+    state.apDone = -1;
+    setBadge(settings.autoPause ? 'Auto-pause after each line: on' : 'Auto-pause: off', 1800);
+    syncToolButtons();
+  }
+
+  const ICONS = {
+    prev: 'M6 6h2v12H6zm3.5 6 8.5 6V6z',
+    repeat: 'M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z',
+    next: 'M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z',
+    auto: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z',
+    list: 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z',
+    speak: 'M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z',
+    star: 'M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
+    explain: 'M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z',
+    close: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+  };
+  function icon(name) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', ICONS[name]);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function buildTools() {
+    const mk = (id, content, title, fn) => {
+      const b = el('button', 'dc-tool', content, { title, 'aria-label': title, 'data-tool': id });
+      b.addEventListener('click', (e) => { e.stopPropagation(); fn(); b.blur(); });
+      return b;
+    };
+    return el('div', 'dc-tools', [
+      mk('prev', icon('prev'), 'Previous line (A)', () => goLine(-1)),
+      mk('repeat', icon('repeat'), 'Repeat this line (S)', repeatLine),
+      mk('next', icon('next'), 'Next line (D)', () => goLine(1)),
+      el('span', 'dc-tsep'),
+      mk('slow', el('span', 'dc-tlabel', '0.75×'), 'Slow speed (Z)', toggleSlow),
+      mk('auto', icon('auto'), 'Pause after each line (X)', toggleAutoPause),
+      mk('list', icon('list'), 'Transcript (V)', () => togglePanel()),
+      el('span', 'dc-tsep'),
+      mk('explain', icon('explain'), 'Explain this line: idioms, slang, grammar (E)', explainCurrent),
+    ]);
+  }
+
+  function syncToolButtons() {
+    if (!tools) return;
+    const v = video();
+    tools.querySelector('[data-tool=slow]').classList.toggle('on', !!v && v.playbackRate !== 1);
+    tools.querySelector('[data-tool=auto]').classList.toggle('on', !!settings.autoPause);
+    tools.querySelector('[data-tool=list]').classList.toggle('on', panel && panel.style.display !== 'none');
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (!settings.enabled || !(state.cues.length || state.live.on)) return;
+    const k = e.key.toLowerCase();
+    const acts = { a: () => goLine(-1), d: () => goLine(1), s: repeatLine, z: toggleSlow, x: toggleAutoPause, v: () => togglePanel(), e: explainCurrent };
+    if (!acts[k]) return;
+    e.preventDefault();
+    e.stopPropagation();
+    acts[k]();
+  }, true);
+
+  // Transcript panel: every line of the video, click to jump, current line highlighted.
+  let panelTimer = null;
+  function togglePanel(open) {
+    if (!ensureOverlay()) return;
+    const want = open === undefined ? panel.style.display === 'none' : open;
+    panel.style.display = want ? '' : 'none';
+    root.classList.toggle('dc-panel-open', want);
+    if (want) { buildPanel(); highlightPanel(state.activeIndex, true); }
+    syncToolButtons();
+  }
+
+  function schedulePanel() {
+    if (!panel || panel.style.display === 'none') return;
+    clearTimeout(panelTimer);
+    panelTimer = setTimeout(() => { buildPanel(); highlightPanel(state.activeIndex, true); }, 250);
+  }
+
+  function buildPanel() {
+    panelList.textContent = '';
+    const frag = document.createDocumentFragment();
+    state.cues.forEach((c, i) => {
+      const spk = c.spk != null ? ' dc-speaker-' + (c.spk % 4) : '';
+      const mm = Math.floor(c.start / 60), ss = Math.floor(c.start % 60);
+      const row = el('div', 'dc-prow' + spk, [
+        el('button', 'dc-ptime', mm + ':' + String(ss).padStart(2, '0'), { title: 'Jump here', 'data-i': String(i) }),
+        el('div', 'dc-pbody', [germanLine(c.text), c.en ? el('div', 'dc-pen', c.en) : '']),
+        el('button', 'dc-pspeak', icon('speak'), { title: 'Hear this line', 'data-i': String(i) }),
+      ]);
+      row.dataset.i = String(i);
+      frag.append(row);
+    });
+    panelList.append(frag);
+  }
+
+  function highlightPanel(i, force) {
+    if (!panel || panel.style.display === 'none') return;
+    const prev = panelList.querySelector('.dc-prow.on');
+    if (prev) prev.classList.remove('on');
+    if (i < 0) return;
+    const row = panelList.children[i];
+    if (!row) return;
+    row.classList.add('on');
+    // Don't fight the reader: only follow along if they haven't scrolled in the last few seconds.
+    if (force || Date.now() - (state.panelUserAt || 0) > 4000) row.scrollIntoView({ block: 'center' });
+  }
+
+  function onPanelPointer(e) {
+    if (e.button !== 0) return;
+    const t = e.target.closest('button');
+    if (t && t.classList.contains('dc-ptime')) { seekTo(state.cues[Number(t.dataset.i)].start, true); return; }
+    if (t && t.classList.contains('dc-pspeak')) { speak(state.cues[Number(t.dataset.i)].text); return; }
+    onWordClick(e);
+  }
+
+  // Pronunciation. Chrome loads its voice list late; speaking before it arrives makes Chrome
+  // read German with the default English voice, which sounds wrong. So wait for the list and
+  // always pick a German voice: Chrome's "Google Deutsch" first, then the Mac's German voices.
+  function germanVoice() {
+    const all = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+    const de = all.filter((v) => /^de([-_]|$)/i.test(v.lang));
+    const pref = [/google deutsch/i, /^anna/i, /^helena|^petra|^markus|^yannick|^viktor/i];
+    for (const re of pref) { const v = de.find((x) => re.test(x.name) && /de[-_]DE/i.test(x.lang)); if (v) return v; }
+    return de.find((v) => /de[-_]DE/i.test(v.lang)) || de[0] || null;
+  }
+
+  function voicesReady() {
+    if (!window.speechSynthesis) return Promise.resolve();
+    if (speechSynthesis.getVoices().length) return Promise.resolve();
+    return new Promise((res) => {
+      const done = () => { speechSynthesis.removeEventListener('voiceschanged', done); res(); };
+      speechSynthesis.addEventListener('voiceschanged', done);
+      setTimeout(done, 1500);
+    });
+  }
+  if (window.speechSynthesis) speechSynthesis.getVoices();
+
+  async function speak(text, rate) {
+    if (!window.speechSynthesis) { setBadge('This browser can\'t read text aloud', 3000); return; }
+    const v = video();
+    if (v && !v.paused) pauseV(v);
+    await voicesReady();
+    const voice = germanVoice();
+    if (!voice) { setBadge('No German voice on this computer. Add one in System Settings › Accessibility › Spoken Content.', 7000); return; }
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.voice = voice;
+    u.lang = voice.lang;
+    u.rate = rate || 0.9;
+    speechSynthesis.speak(u);
+  }
+
+
+  // ---------- AI sentence explainer (idioms, slang, grammar) ----------
+  function currentLineText() {
+    if (state.live.on) {
+      const f = state.live.finals.slice(-2).map((t) => t.text).join(' ');
+      return { text: f || state.live.interim.map((t) => t.text).join(' '), context: '' };
+    }
+    const v = video();
+    if (!v || !state.cues.length) return null;
+    const i = state.activeIndex >= 0 ? state.activeIndex : lastCueIndex(v.currentTime);
+    if (i < 0) return null;
+    return { text: state.cues[i].text, context: contextAt(i) };
+  }
+
+  function contextAt(i) {
+    const c = state.cues;
+    return [c[i - 1] && c[i - 1].text, '[this line]', c[i + 1] && c[i + 1].text].filter(Boolean).join(' / ');
+  }
+
+  function contextFor(sentence) {
+    const i = state.cues.findIndex((c) => c.text === sentence);
+    return i >= 0 ? contextAt(i) : '';
+  }
+
+  function explainCurrent() {
+    const line = currentLineText();
+    if (!line || !line.text.trim()) { setBadge('No line to explain yet', 2000); return; }
+    explain(line.text, line.context);
+  }
+
+  async function explain(sentence, context) {
+    if (!ensureOverlay()) return;
+    const v = video();
+    const keepResume = resumeAfterPopup;
+    resumeAfterPopup = false;
+    closePopup();
+    if (v && !v.paused) { pauseV(v); resumeAfterPopup = true; } else resumeAfterPopup = keepResume;
+
+    const speakBtn = el('button', 'dc-pop-btn', icon('speak'), { title: 'Hear the sentence' });
+    const closeBtn = el('button', 'dc-pop-btn', icon('close'), { title: 'Close (Esc)' });
+    const body = el('div', 'dc-x-body', el('div', 'dc-x-loading', [el('span', 'dc-x-dot'), el('span', 'dc-x-dot'), el('span', 'dc-x-dot'), ' Explaining…']));
+    popup = el('div', 'dc-popup dc-explain', [
+      el('div', 'dc-pop-head', [el('div', 'dc-pop-title', [el('span', 'dc-x-label', [icon('explain'), 'Explain']), el('div', 'dc-x-sent', sentence)]), speakBtn, closeBtn]),
+      body,
+    ]);
+    root.appendChild(popup);
+    const rb = root.getBoundingClientRect();
+    const bb = box.getBoundingClientRect();
+    const w = Math.min(520, rb.width - 24);
+    popup.style.width = w + 'px';
+    popup.style.left = Math.max(12, (rb.width - w) / 2) + 'px';
+    popup.style.bottom = Math.max(12, rb.bottom - (bb.height ? bb.top : rb.bottom - 80) + 12) + 'px';
+    popup.style.maxHeight = Math.max(180, (bb.height ? bb.top : rb.bottom) - rb.top - 24) + 'px';
+    closeBtn.addEventListener('click', closePopup);
+    speakBtn.addEventListener('click', () => speak(sentence, 0.9));
+    const thisPopup = popup;
+
+    const res = await send({ type: 'explain', sentence, context, model: settings.llmModel });
+    if (popup !== thisPopup) return;
+    body.textContent = '';
+    if (!res || !res.ok) {
+      const err = (res && res.error) || 'no answer';
+      if (err === 'no-key') {
+        const b = el('button', 'dc-x-link', 'Open Settings');
+        b.addEventListener('click', () => send({ type: 'open-options' }));
+        body.append(el('div', 'dc-muted', 'Add your free Google AI key in Settings to use the explainer. '), b);
+      } else if (err === 'rate-limited') body.append(el('div', 'dc-muted', 'Google\'s free AI is busy right now. Try again in a minute.'));
+      else body.append(el('div', 'dc-muted', 'Could not explain this line: ' + err));
+      return;
+    }
+    const d = res.data || {};
+    if (d.translation) body.append(el('div', 'dc-x-tr', d.translation));
+    if (d.literal) body.append(el('div', 'dc-x-lit', [el('span', 'dc-muted', 'Word for word: '), d.literal]));
+    const section = (title, items, fn) => {
+      if (!Array.isArray(items) || !items.length) return;
+      body.append(el('div', 'dc-x-h', title), el('div', 'dc-x-list', items.map(fn)));
+    };
+    section('Idioms and expressions', d.phrases, (p) => el('div', 'dc-x-item', [
+      el('div', '', [el('b', 'dc-x-de', p.de || ''), ' ', el('span', 'dc-x-en', p.en ? '= ' + p.en : '')]),
+      p.note ? el('div', 'dc-x-note', p.note) : '',
+    ]));
+    section('Grammar', d.grammar, (g) => el('div', 'dc-x-item', [el('b', 'dc-x-gp', g.point || ''), g.note ? el('div', 'dc-x-note', g.note) : '']));
+    section('Useful words', d.words, (x) => el('span', 'dc-x-chip', [el('b', '', x.de || ''), ' ' + (x.en || '')]));
+    if (!body.childNodes.length) body.append(el('div', 'dc-muted', 'Nothing special in this line.'));
+  }
+
+  // ---------- Word popup ----------
+  let resumeAfterPopup = false;
+
+  function closePopup() {
+    if (popup) { if (popup.dcSpan) popup.dcSpan.classList.remove('dc-sel'); popup.remove(); popup = null; }
+    if (resumeAfterPopup) { const v = video(); if (v) playV(v); resumeAfterPopup = false; }
+  }
+
+
+  async function onWordClick(e) {
+    const span = e.target.closest('.dc-word');
+    if (!span) return;
+    const word = DC.normalizeWord(span.textContent);
+    if (!word) return;
+    // Shift-click: flip the word between known and not known, without opening the card.
+    if (e.shiftKey) {
+      const k = wordKey(word);
+      const now = statusOf(k);
+      setWordStatus(k, now === 'k' ? 'n' : 'k');
+      setBadge(now === 'k' ? '“' + word + '” marked as new' : '“' + word + '” marked as known', 1500);
+      return;
+    }
+    const sentence = span.parentElement.textContent;
+    const v = video();
+    closePopup();
+    if (settings.pauseOnClick && v && !v.paused) { pauseV(v); resumeAfterPopup = true; }
+
+    const speakBtn = el('button', 'dc-pop-btn', icon('speak'), { title: 'Hear the word' });
+    const saveBtn = el('button', 'dc-pop-btn', icon('star'), { title: 'Save to my word list' });
+    const closeBtn = el('button', 'dc-pop-btn', icon('close'), { title: 'Close (Esc)' });
+    const grammarEl = el('div', 'dc-pop-gram');
+    const ctx = el('div', 'dc-pop-ctx', '…');
+    const defs = el('div', 'dc-pop-defs', el('div', 'dc-muted', 'Looking up…'));
+    const explainBtn = el('button', 'dc-pop-explain', [icon('explain'), 'Explain this sentence'], { title: 'Idioms, slang and grammar (E)' });
+    const key = wordKey(word);
+    const rank = rankOf(key);
+    const freq = el('div', 'dc-pop-freq', rank ? [el('span', 'dc-freq-dot dc-freq-' + (rank <= 500 ? 3 : rank <= COMMON ? 2 : 1)), rank <= 500 ? 'Very common' : rank <= COMMON ? 'Common, worth learning' : 'Less common', el('span', 'dc-muted', ' · #' + rank + ' in film and TV')] : [el('span', 'dc-freq-dot dc-freq-0'), 'Rare word']);
+    const seg = el('div', 'dc-seg', [['n', 'New'], ['l', 'Learning'], ['k', 'Known']].map(([v, label]) => el('button', 'dc-seg-btn', label, { 'data-st': v, title: v === 'k' ? 'Known (or Shift-click the word)' : '' })));
+    const syncSeg = () => { const st = statusOf(key); seg.querySelectorAll('.dc-seg-btn').forEach((b) => b.classList.toggle('on', b.dataset.st === st)); };
+    syncSeg();
+    seg.addEventListener('click', async (ev) => { const b = ev.target.closest('.dc-seg-btn'); if (!b) return; ev.stopPropagation(); await setWordStatus(key, b.dataset.st); syncSeg(); });
+    popup = el('div', 'dc-popup', [el('div', 'dc-pop-head', [el('div', 'dc-pop-title', [el('span', 'dc-pop-word', word), grammarEl]), speakBtn, saveBtn, closeBtn]), freq, seg, ctx, defs, explainBtn]);
+    span.classList.add('dc-sel');
+    popup.dcSpan = span;
+    root.appendChild(popup);
+    const box = root.getBoundingClientRect();
+    const r = span.getBoundingClientRect();
+    const left = Math.min(Math.max(8, r.left - box.left + r.width / 2 - 160), box.width - 328);
+    popup.style.left = Math.max(8, left) + 'px';
+    popup.style.bottom = (box.bottom - r.top + 10) + 'px';
+    // Not enough room above the word (e.g. a line near the top of the transcript): open below it.
+    if (popup.getBoundingClientRect().top < box.top + 4) { popup.style.bottom = 'auto'; popup.style.top = (r.bottom - box.top + 10) + 'px'; }
+    closeBtn.addEventListener('click', closePopup);
+    speakBtn.addEventListener('click', () => speak(word, 0.85));
+    explainBtn.addEventListener('click', (ev) => { ev.stopPropagation(); explain(sentence, contextFor(sentence)); });
+    const thisPopup = popup;
+
+    const res = await send({ type: 'lookup', word, sentence });
+    if (popup !== thisPopup) return;
+    if (res && res.grammar) grammarEl.textContent = res.grammar;
+    ctx.textContent = '';
+    if (res && res.translation) {
+      ctx.append(el('b', '', res.translation), ' ',
+        el('span', 'dc-muted', 'in this sentence' + (res.translationSource ? ' · ' + res.translationSource : '')));
+    } else if (!(res && res.entries && res.entries.length)) ctx.append(el('span', 'dc-muted', 'No translation available'));
+    // Inflected forms (Kraftwerks, ging) rank by their base word (Kraftwerk, gehen).
+    const lemmaRank = res && res.entries ? Math.min(...res.entries.map((en) => rankOf(String(en.lemma || '').toLowerCase()) || 1e9)) : 1e9;
+    if (lemmaRank < 1e9 && (!rank || lemmaRank < rank)) {
+      const lr = lemmaRank, base = res.entries.find((en) => rankOf(String(en.lemma || '').toLowerCase()) === lr).lemma;
+      freq.textContent = '';
+      freq.append(el('span', 'dc-freq-dot dc-freq-' + (lr <= 500 ? 3 : lr <= COMMON ? 2 : 1)), lr <= 500 ? 'Very common' : lr <= COMMON ? 'Common, worth learning' : 'Less common', el('span', 'dc-muted', ' · ' + base + ' is #' + lr + ' in film and TV'));
+    }
+    defs.textContent = '';
+    if (res && res.entries && res.entries.length) {
+      for (const en of res.entries) {
+        const pos = el('div', 'dc-pos', en.partOfSpeech);
+        if (en.lemma && en.lemma !== word) pos.append(' · ', el('i', '', en.lemma));
+        defs.append(pos, el('ol', '', en.definitions.map((d) => el('li', '', d))));
+      }
+    } else defs.append(el('div', 'dc-muted', 'No dictionary entry found.'));
+
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.classList.add('on');
+      saveBtn.title = 'Saved';
+      if (statusOf(key) === 'n') { await setWordStatus(key, 'l'); syncSeg(); }
+      await send({ type: 'save-word', entry: { word, translation: (res && res.translation) || '', sentence, videoId: state.videoId, t: v ? v.currentTime : 0, at: Date.now() } });
+    });
+  }
+
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && popup) closePopup(); }, true);
+  document.addEventListener('click', (e) => { if (popup && root && !root.contains(e.target)) closePopup(); }, true);
+
+  // ---------- Messaging ----------
+  function send(msg) {
+    return new Promise((resolve) => {
+      try { chrome.runtime.sendMessage(msg, (r) => { void chrome.runtime.lastError; resolve(r); }); }
+      catch (_) { resolve(null); }
+    });
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg.type === 'status') {
+      reply({ videoId: state.videoId, title: state.title, status: state.status, message: state.message,
+        isAuto: state.isAuto, cueCount: state.cues.length, englishSource: state.englishSource, live: state.live.on });
+    } else if (msg.type === 'asr') onAsr(msg);
+    else if (msg.type === 'live') setLive(msg.on);
+    else if (msg.type === 'live-error') { setLive(false); setBadge('Live listening: ' + msg.message, 7000); }
+    else if (msg.type === 'reload') window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+  });
+
+  chrome.storage.sync.get(DEFAULTS, (s) => { settings = { ...DEFAULTS, ...s }; applySettings(); recolorWords(); });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.wordStatus) { wordStatus = changes.wordStatus.newValue || {}; recolorWords(); return; }
+    if (area !== 'sync') return;
+    if (changes.wordColors || changes.knownTop) { for (const k of Object.keys(changes)) settings[k] = changes[k].newValue; recolorWords(); return; }
+    const prevTranslator = settings.translator;
+    for (const k of Object.keys(changes)) settings[k] = changes[k].newValue;
+    state.activeIndex = -2;
+    applySettings();
+    if ((changes.smartSpeakers || changes.llmModel) && state.videoId) window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+    if (changes.translator && prevTranslator !== settings.translator) window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+  });
+
+  // Content scripts load after the page; ask the main-world script to (re)send data.
+  window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+})();

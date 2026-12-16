@@ -1,0 +1,488 @@
+// Service worker: translation (DeepL), dictionary lookups (Wiktionary),
+// saved words, and starting/stopping live speech-to-text.
+
+const SYNC_DEFAULTS = { enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', wordColors: true, knownTop: 0 };
+
+async function getKeys() {
+  const { deeplKey = '', deepgramKey = '' } = await chrome.storage.local.get(['deeplKey', 'deepgramKey']);
+  return { deeplKey: deeplKey.trim(), deepgramKey: deepgramKey.trim() };
+}
+
+// ---------- DeepL ----------
+function deeplEndpoint(key) {
+  return key.endsWith(':fx') ? 'https://api-free.deepl.com/v2/translate' : 'https://api.deepl.com/v2/translate';
+}
+
+async function deeplTranslate(texts, key, context) {
+  const out = [];
+  for (let i = 0; i < texts.length; i += 50) {
+    const chunk = texts.slice(i, i + 50);
+    const body = { text: chunk, source_lang: 'DE', target_lang: 'EN-US' };
+    if (context) body.context = context;
+    const r = await fetch(deeplEndpoint(key), {
+      method: 'POST',
+      headers: { 'Authorization': 'DeepL-Auth-Key ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (r.status === 403) throw new Error('invalid API key');
+    if (r.status === 456) throw new Error('monthly quota used up');
+    if (r.status === 429) throw new Error('too many requests, try again shortly');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    out.push(...j.translations.map((t) => t.text));
+  }
+  return out;
+}
+
+// Free fallback for single words when no DeepL key is set (unofficial endpoint, fine for personal use).
+// Free Google Translate endpoint (no key). Google blocks a network for a while when it sees
+// too many requests, so lines are sent in batches and we back off once blocked.
+let googleBlockedUntil = 0;
+const GOOGLE_BLOCKED = 'Google Translate is pausing free requests from your network for a while';
+
+async function googlePost(text) {
+  if (Date.now() < googleBlockedUntil) throw new Error(GOOGLE_BLOCKED);
+  const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=de&tl=en&dt=t', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+    body: 'q=' + encodeURIComponent(text),
+  });
+  let j = null;
+  if (r.ok) { try { j = await r.json(); } catch (_) { j = null; } }
+  if (!j) {
+    if (r.status === 429 || r.status === 403 || r.ok) { googleBlockedUntil = Date.now() + 10 * 60000; throw new Error(GOOGLE_BLOCKED); }
+    throw new Error('Google Translate HTTP ' + r.status);
+  }
+  return (j[0] || []).map((p) => p[0]).join('');
+}
+
+async function googleTranslateWord(word) { return googlePost(word); }
+
+// Translate many lines: join them with newlines, ~3500 characters per request.
+async function googleMany(texts) {
+  const out = new Array(texts.length).fill('');
+  const chunks = [];
+  let cur = [];
+  let len = 0;
+  texts.forEach((t, i) => {
+    const clean = String(t || '').replace(/\s*\n\s*/g, ' ').trim();
+    if (cur.length && len + clean.length > 3500) { chunks.push(cur); cur = []; len = 0; }
+    cur.push({ i, t: clean });
+    len += clean.length + 1;
+  });
+  if (cur.length) chunks.push(cur);
+  let failures = 0, lastErr = null;
+  for (const ch of chunks) {
+    try {
+      const parts = (await googlePost(ch.map((x) => x.t).join('\n'))).split('\n');
+      if (parts.length === ch.length) ch.forEach((x, k) => { out[x.i] = parts[k].trim(); });
+      else for (const x of ch) out[x.i] = x.t ? await googlePost(x.t) : '';
+    } catch (e) {
+      failures++; lastErr = e;
+      if (e.message === GOOGLE_BLOCKED) break;
+    }
+  }
+  if (failures && out.every((t) => !t)) throw lastErr;
+  return out;
+}
+
+// Subtitle translation with the free Gemini key: 80 lines per request, answered as a JSON list.
+const TRANSLATE_PROMPT = 'You translate German film and TV subtitles into natural, idiomatic English subtitles. ' +
+  'You get a JSON array of German lines in order. Use the neighbouring lines for context, but translate each line on its own. ' +
+  'Reply with JSON only: {"t": [...]} with exactly one English string per input line, in the same order.';
+
+async function llmTranslate(texts) {
+  const model = await pickModel('gemini-3.5-flash-lite');
+  if (!model) throw new Error('no-key');
+  const out = [];
+  for (let i = 0; i < texts.length; i += 80) {
+    const part = texts.slice(i, i + 80);
+    const raw = await llmText({ system: TRANSLATE_PROMPT, user: JSON.stringify(part), model });
+    const m = raw.match(/\{[\s\S]*\}/);
+    const t = (JSON.parse(m ? m[0] : raw).t || []).map((x) => String(x || ''));
+    if (t.length !== part.length) throw new Error('translation came back with the wrong number of lines');
+    out.push(...t);
+  }
+  return out;
+}
+
+// Per-video translation cache so rewatching costs nothing.
+async function cachedBatch(cacheKey, texts, key) {
+  if (cacheKey) {
+    const hit = (await chrome.storage.local.get(cacheKey))[cacheKey];
+    if (hit && hit.n === texts.length && hit.first === texts[0]) return hit.t;
+  }
+  const t = await deeplTranslate(texts, key);
+  if (cacheKey) {
+    await chrome.storage.local.set({ [cacheKey]: { n: texts.length, first: texts[0], t, at: Date.now() } });
+    pruneCache();
+  }
+  return t;
+}
+
+async function pruneCache() {
+  const all = await chrome.storage.local.get(null);
+  const entries = Object.entries(all).filter(([k]) => k.startsWith('v:') || k.startsWith('s:') || k.startsWith('gv:')).sort((a, b) => b[1].at - a[1].at);
+  const drop = entries.slice(600).map(([k]) => k);
+  if (drop.length) await chrome.storage.local.remove(drop);
+}
+
+// ---------- Claude (speaker structure) ----------
+async function claudeText({ system, user, model }) {
+  const { anthropicKey = '' } = await chrome.storage.local.get('anthropicKey');
+  const key = anthropicKey.trim();
+  if (!key) throw new Error('no-key');
+  const body = { model, max_tokens: 4096, temperature: 0, system, messages: [{ role: 'user', content: user }] };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'x-api-key': key,
+        'anthropic-version': '2023-06-01',
+        'content-type': 'application/json',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify(body),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      return (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+    }
+    let detail = '';
+    try { detail = (await r.json()).error.message || ''; } catch (_) { /* ignore */ }
+    // Some models don't accept a temperature setting: retry once without it.
+    if (r.status === 400 && attempt === 0 && /temperature/i.test(detail)) { delete body.temperature; continue; }
+    if (r.status === 401) throw new Error('invalid Anthropic API key');
+    if (r.status === 403) throw new Error('Anthropic key not allowed to use this model');
+    if (r.status === 404) throw new Error('model not found: ' + model);
+    if (r.status === 429) throw new Error('rate limit or no credit left on the Anthropic account');
+    throw new Error('Anthropic error ' + r.status + (detail ? ': ' + detail : ''));
+  }
+  throw new Error('Anthropic request failed');
+}
+
+// Google AI Studio keys are free (no card). Free-tier models are rate limited, so a 429
+// is reported as 'rate-limited' and the caller waits and tries again.
+async function geminiText({ system, user, model }) {
+  const { geminiKey = '' } = await chrome.storage.local.get('geminiKey');
+  const key = geminiKey.trim();
+  if (!key) throw new Error('no-key');
+  // Google's free models sometimes answer "high demand" (503). Try the chosen model, then the
+  // other free ones, before telling the caller to wait.
+  // Gemini 2.5 models only work for keys that used them before, so new keys need the 3.x names.
+  if (/^gemini-2\./.test(model)) model = 'gemini-3.5-flash-lite';
+  const models = [model, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'].filter((m, i, a) => a.indexOf(m) === i);
+  let lastBusy = false;
+  for (const m of models) {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(m) + ':generateContent', {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts: [{ text: user }] }],
+        generationConfig: { temperature: 0, maxOutputTokens: 8192, responseMimeType: 'application/json' },
+      }),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [])
+        .map((p) => p.text || '').join('');
+      if (text) return text;
+      lastBusy = true;
+      continue;
+    }
+    let detail = '';
+    try { detail = (await r.json()).error.message || ''; } catch (_) { /* ignore */ }
+    if (r.status === 429 || r.status === 500 || r.status === 503 || r.status === 504) { lastBusy = true; continue; }
+    if (r.status === 400 && /api key/i.test(detail)) throw new Error('invalid Google API key');
+    if (r.status === 403) throw new Error('Google key not allowed (' + detail.slice(0, 80) + ')');
+    if (r.status === 404) { if (m === models[models.length - 1] && !lastBusy) throw new Error('model not found: ' + m); continue; }
+    throw new Error('Google error ' + r.status + (detail ? ': ' + detail.slice(0, 120) : ''));
+  }
+  throw new Error('rate-limited');
+}
+
+async function llmText(args) {
+  return args.model.startsWith('gemini') ? geminiText(args) : claudeText(args);
+}
+
+// Use whichever provider has a key if the chosen one has none. Returns null when no key at all.
+async function pickModel(model) {
+  const { anthropicKey = '', geminiKey = '' } = await chrome.storage.local.get(['anthropicKey', 'geminiKey']);
+  if (model.startsWith('claude') && !anthropicKey.trim()) return geminiKey.trim() ? 'gemini-3.5-flash' : null;
+  if (model.startsWith('gemini') && !geminiKey.trim()) return anthropicKey.trim() ? 'claude-haiku-5-5' : null;
+  return model;
+}
+
+function hashText(t) {
+  let h = 5381;
+  for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36) + t.length;
+}
+
+const EXPLAIN_PROMPT = `You are a friendly German teacher helping an English speaker who is learning German by watching videos.
+Explain the German sentence you are given. Reply with JSON only, in this exact shape:
+{"translation":"natural English translation",
+ "literal":"word-for-word English, only if it differs a lot from the natural one, else empty",
+ "phrases":[{"de":"idiom, slang or fixed expression as it appears","en":"meaning","note":"short usage note (register, when people say it)"}],
+ "grammar":[{"point":"short name, e.g. Perfekt with sein","note":"one or two plain sentences on how it works in this sentence"}],
+ "words":[{"de":"tricky word","en":"meaning in this sentence"}]}
+Rules: keep every note short and concrete. At most 3 phrases, 3 grammar points and 4 words. Use empty arrays when nothing fits.
+Speech-recognition captions may lack punctuation or contain small errors; explain the most likely intended sentence and do not comment on the errors.`;
+
+async function cachedClaude(cacheKey, args) {
+  const key = 's:' + cacheKey + ':' + args.model;
+  const hit = (await chrome.storage.local.get(key))[key];
+  if (hit && hit.text) return hit.text;
+  const text = await llmText(args);
+  await chrome.storage.local.set({ [key]: { text, at: Date.now() } });
+  pruneCache();
+  return text;
+}
+
+// ---------- Wiktionary ----------
+const FORM_OF = /\b(form|inflection|participle|preterite|plural|singular|genitive|dative|accusative|nominative|comparative|superlative|imperative|subjunctive|diminutive) of\b/i;
+
+function stripHtml(html) {
+  return String(html || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
+}
+
+async function wiktionaryRaw(title) {
+  const r = await fetch('https://en.wiktionary.org/api/rest_v1/page/definition/' + encodeURIComponent(title));
+  if (!r.ok) return null;
+  const j = await r.json();
+  return j.de && j.de.length ? j.de : null;
+}
+
+function toEntries(sections, lemma) {
+  return sections.map((s) => ({
+    partOfSpeech: s.partOfSpeech,
+    lemma,
+    definitions: (s.definitions || []).map((d) => stripHtml(d.definition)).filter(Boolean).slice(0, 4),
+    raw: s.definitions || [],
+  })).filter((e) => e.definitions.length);
+}
+
+// "past participle of erwarten": the base word sits in a form-of-definition-link span.
+// Skip namespaced links such as Appendix:Glossary.
+function lemmaFromDefinition(html) {
+  const block = html.match(/form-of-definition-link[\s\S]*?href="(?:[^"]*\/wiki\/|\.\/)([^"#?]+)/);
+  if (block && !block[1].includes(':')) return decodeURIComponent(block[1]).replace(/_/g, ' ');
+  for (const m of html.matchAll(/href="(?:[^"]*\/wiki\/|\.\/)([^"#?]+)/g)) {
+    if (!m[1].includes(':')) return decodeURIComponent(m[1]).replace(/_/g, ' ');
+  }
+  return null;
+}
+
+async function wiktionaryLookup(word) {
+  const variants = [word];
+  const lower = word.toLowerCase();
+  const cap = lower.charAt(0).toUpperCase() + lower.slice(1);
+  if (lower !== word) variants.push(lower);
+  if (cap !== word) variants.push(cap);
+  for (const v of variants) {
+    const sections = await wiktionaryRaw(v).catch(() => null);
+    if (!sections) continue;
+    let entries = toEntries(sections, v);
+    // If this is only an inflected form ("ging" = preterite of "gehen"), add the base word's meaning.
+    const lemmas = new Set();
+    for (const e of entries) {
+      for (const d of e.raw) {
+        if (!FORM_OF.test(stripHtml(d.definition))) continue;
+        const lemma = lemmaFromDefinition(String(d.definition));
+        if (lemma) lemmas.add(lemma);
+      }
+    }
+    for (const lemma of [...lemmas].slice(0, 2)) {
+      if (lemma === v) continue;
+      const ls = await wiktionaryRaw(lemma).catch(() => null);
+      if (ls) entries = entries.concat(toEntries(ls, lemma));
+    }
+    return entries.slice(0, 5).map(({ raw, ...e }) => e);
+  }
+  return [];
+}
+
+const ARTICLE = { m: 'der', f: 'die', n: 'das' };
+
+function plainText(html) {
+  return String(html).replace(/<[^>]+>/g, '').replace(/&#160;|&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/\s+/g, ' ').trim();
+}
+
+// "Haus n (strong, genitive Hauses, plural Häuser, diminutive …)" -> "das Haus · gen. Hauses · pl. Häuser"
+async function grammarLine(word) {
+  try {
+    const url = 'https://en.wiktionary.org/w/api.php?action=parse&page=' + encodeURIComponent(word) +
+      '&prop=text&format=json&formatversion=2&disabletoc=1&disableeditsection=1';
+    const r = await fetch(url);
+    if (!r.ok) return '';
+    const html = (await r.json()).parse.text;
+    const a = html.search(/id="German"/);
+    if (a < 0) return '';
+    const m = html.slice(a).match(/class="headword-line"[\s\S]*?<\/p>/);
+    if (!m) return '';
+    let t = plainText(m[0].replace(/^class="headword-line">/, ''));
+    t = t.replace(/, diminutive.*?(\)|$)/, ')').replace(/\(strong, /, '(').replace(/\(strong\)/, '').replace(/\(weak, /, '(weak, ');
+    const g = t.match(/^(\S+)\s+([mfn])(?:-p)?\b\s*(?:\((.*)\))?/);
+    if (g) {
+      const detail = (g[3] || '').replace(/genitive/g, 'gen.').replace(/plural/g, 'pl.').replace(/,\s*/g, ' · ');
+      return (ARTICLE[g[2]] + ' ' + g[1] + (detail ? ' · ' + detail : '')).slice(0, 140);
+    }
+    const v = t.match(/^(\S+)\s*\((.*)\)/); // verbs and adjectives
+    if (v) return (v[1] + ' · ' + v[2].replace(/third-person singular present/g, 'er/sie/es').replace(/past tense/g, 'Prät.').replace(/past participle/g, 'Part. II')
+      .replace(/auxiliary/g, 'Hilfsverb').replace(/comparative/g, 'Komp.').replace(/superlative/g, 'Sup.').replace(/,\s*/g, ' · ')).slice(0, 160);
+    return '';
+  } catch (_) { return ''; }
+}
+
+async function lookup(word, sentence) {
+  const { deeplKey } = await getKeys();
+  const translationP = (async () => {
+    if (deeplKey) {
+      try { return { text: (await deeplTranslate([word], deeplKey, sentence))[0], source: 'DeepL' }; } catch (_) { /* fall through */ }
+    }
+    try { return { text: await googleTranslateWord(word), source: 'Google' }; } catch (_) { return null; }
+  })();
+  const [tr, entries] = await Promise.all([translationP, wiktionaryLookup(word).catch(() => [])]);
+  const base = entries.map((e) => e.lemma).find((l) => l && l.toLowerCase() !== word.toLowerCase()) || (entries[0] && entries[0].lemma) || word;
+  const grammar = await grammarLine(base);
+  return { translation: tr && tr.text, translationSource: tr && tr.source, entries, grammar };
+}
+
+// ---------- Live speech-to-text ----------
+let liveTabId = null;
+
+async function ensureOffscreen() {
+  const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  if (existing.length) return;
+  await chrome.offscreen.createDocument({
+    url: 'src/offscreen.html',
+    reasons: ['USER_MEDIA'],
+    justification: 'Capture tab audio to transcribe German speech into captions',
+  });
+}
+
+async function startLive(tabId, streamId) {
+  const { deepgramKey } = await getKeys();
+  if (!deepgramKey) return { ok: false, error: 'Add a Deepgram API key in Settings first.' };
+  if (liveTabId !== null) await stopLive();
+  await ensureOffscreen();
+  liveTabId = tabId;
+  await chrome.storage.session.set({ liveTabId });
+  chrome.tabs.sendMessage(tabId, { type: 'live', on: true }).catch(() => {});
+  chrome.runtime.sendMessage({ target: 'offscreen', type: 'start', streamId, key: deepgramKey }).catch(() => {});
+  return { ok: true };
+}
+
+async function stopLive() {
+  const tabId = liveTabId;
+  liveTabId = null;
+  await chrome.storage.session.set({ liveTabId: null });
+  chrome.runtime.sendMessage({ target: 'offscreen', type: 'stop' }).catch(() => {});
+  if (tabId !== null) chrome.tabs.sendMessage(tabId, { type: 'live', on: false }).catch(() => {});
+  return { ok: true };
+}
+
+// ---------- Message router ----------
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg.target === 'offscreen') return false;
+  (async () => {
+    switch (msg.type) {
+      case 'translate-batch': {
+        const { deeplKey } = await getKeys();
+        // Interim (still changing) text uses the free translator so it doesn't burn DeepL quota.
+        if (msg.free) {
+          try { return { ok: true, source: 'google', translations: await googleMany(msg.texts) }; }
+          catch (e) { return { ok: false, error: e.message }; }
+        }
+        if (!deeplKey) {
+          if (!msg.allowFallback) return { ok: false, error: 'no-key' };
+          const cacheKey = msg.cacheKey && 'g' + msg.cacheKey;
+          if (cacheKey) {
+            const hit = (await chrome.storage.local.get(cacheKey))[cacheKey];
+            if (hit && hit.n === msg.texts.length && hit.first === msg.texts[0]) return { ok: true, source: 'google', translations: hit.t };
+          }
+          let t = null, source = 'google', err = null;
+          try { t = await googleMany(msg.texts); } catch (e) { err = e; }
+          // Google blocked or failed: use the free Google AI (Gemini) key if there is one.
+          if (!t) {
+            try { t = await llmTranslate(msg.texts); source = 'gemini'; } catch (e) { if (e.message !== 'no-key') err = new Error(err.message + '; Google AI: ' + e.message); }
+          }
+          if (!t) return { ok: false, error: err.message };
+          if (cacheKey && t.every(Boolean)) { await chrome.storage.local.set({ [cacheKey]: { n: msg.texts.length, first: msg.texts[0], t, at: Date.now() } }); }
+          return { ok: true, source, translations: t };
+        }
+        try { return { ok: true, source: 'deepl', translations: await cachedBatch(msg.cacheKey, msg.texts, deeplKey) }; }
+        catch (e) { return { ok: false, error: e.message }; }
+      }
+      case 'llm-turns': {
+        // Use whichever provider has a key if the chosen one has none.
+        const { anthropicKey = '', geminiKey = '' } = await chrome.storage.local.get(['anthropicKey', 'geminiKey']);
+        let model = msg.model;
+        if (model.startsWith('claude') && !anthropicKey.trim() && geminiKey.trim()) model = 'gemini-3.5-flash';
+        else if (model.startsWith('gemini') && !geminiKey.trim() && anthropicKey.trim()) model = 'claude-haiku-5-5';
+        try { return { ok: true, text: await cachedClaude(msg.cacheKey, { system: msg.system, user: msg.user, model }) }; }
+        catch (e) { return { ok: false, error: e.message }; }
+      }
+      case 'explain': {
+        const model = await pickModel(msg.model || 'gemini-3.5-flash');
+        if (!model) return { ok: false, error: 'no-key' };
+        const sentence = String(msg.sentence || '').trim().slice(0, 600);
+        if (!sentence) return { ok: false, error: 'empty' };
+        const user = 'Sentence: ' + sentence + (msg.context ? '\nSurrounding lines (for context only): ' + String(msg.context).slice(0, 600) : '');
+        try {
+          const text = await cachedClaude('x:' + hashText(sentence), { system: EXPLAIN_PROMPT, user, model });
+          const m = text.match(/\{[\s\S]*\}/);
+          return { ok: true, data: JSON.parse(m ? m[0] : text) };
+        } catch (e) { return { ok: false, error: e.message }; }
+      }
+      case 'has-deepl':
+        return { yes: !!(await getKeys()).deeplKey };
+      case 'open-options':
+        chrome.runtime.openOptionsPage();
+        return { ok: true };
+      case 'lookup':
+        return lookup(msg.word, msg.sentence);
+      case 'save-word': {
+        const { savedWords = [] } = await chrome.storage.local.get('savedWords');
+        if (!savedWords.some((w) => w.word === msg.entry.word)) savedWords.unshift(msg.entry);
+        await chrome.storage.local.set({ savedWords: savedWords.slice(0, 2000) });
+        return { ok: true };
+      }
+      case 'live-start':
+        return startLive(msg.tabId, msg.streamId);
+      case 'live-stop':
+        return stopLive();
+      case 'live-state': {
+        if (liveTabId === null) liveTabId = (await chrome.storage.session.get('liveTabId')).liveTabId ?? null;
+        return { liveTabId };
+      }
+      // From the offscreen document:
+      case 'asr-result': {
+        if (liveTabId === null) liveTabId = (await chrome.storage.session.get('liveTabId')).liveTabId ?? null;
+        if (liveTabId !== null) chrome.tabs.sendMessage(liveTabId, { type: 'asr', transcript: msg.transcript, isFinal: msg.isFinal, words: msg.words }).catch(() => {});
+        return null;
+      }
+      case 'asr-error': {
+        const tabId = liveTabId ?? (await chrome.storage.session.get('liveTabId')).liveTabId;
+        liveTabId = null;
+        await chrome.storage.session.set({ liveTabId: null });
+        if (tabId != null) chrome.tabs.sendMessage(tabId, { type: 'live-error', message: msg.message }).catch(() => {});
+        return null;
+      }
+      default:
+        return null;
+    }
+  })().then(reply, (e) => reply({ ok: false, error: String(e && e.message || e) }));
+  return true;
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => { if (tabId === liveTabId) stopLive(); });
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  const cur = await chrome.storage.sync.get(null);
+  await chrome.storage.sync.set({ ...SYNC_DEFAULTS, ...cur });
+  if (details.reason === 'install') chrome.runtime.openOptionsPage();
+});

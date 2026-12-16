@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Review German words</title>
+<link rel="stylesheet" href="review.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><img src="../icons/icon48.png" alt=""><span>Word review</span></div>
+    <div class="progress"><div class="bar"><i id="bar"></i></div><span id="left"></span></div>
+  </header>
+
+  <main>
+    <section id="card" class="card" hidden>
+      <div class="front">
+        <div class="word-row"><h1 id="word"></h1><button id="speakWord" class="icon" title="Hear the word (P)"></button></div>
+        <p id="sentence" class="sentence"></p>
+        <button id="speakSentence" class="link" title="Hear the sentence">Hear the sentence</button>
+      </div>
+      <div id="back" class="back" hidden>
+        <div class="answer" id="translation"></div>
+        <div class="gram" id="grammar"></div>
+        <p class="sentence-en" id="sentenceEn"></p>
+        <div class="defs" id="defs"></div>
+        <a id="watch" class="link" target="_blank" rel="noopener" hidden>Watch it in the video ↗</a>
+      </div>
+    </section>
+
+    <section id="done" class="empty" hidden>
+      <div class="big">✓</div>
+      <h1 id="doneTitle">All done for now</h1>
+      <p id="doneText"></p>
+    </section>
+  </main>
+
+  <footer class="actions">
+    <button id="show" class="primary">Show answer <kbd>Space</kbd></button>
+    <div id="grades" class="grades" hidden>
+      <button data-g="again" class="again">Again<small></small><kbd>1</kbd></button>
+      <button data-g="good" class="good">Good<small></small><kbd>2</kbd></button>
+      <button data-g="easy" class="easy">Easy<small></small><kbd>3</kbd></button>
+    </div>
+  </footer>
+  <script src="srs.js"></script>
+  <script src="review.js"></script>
+</body>
+</html>
