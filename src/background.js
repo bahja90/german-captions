@@ -554,6 +554,22 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'open-options':
         chrome.runtime.openOptionsPage();
         return { ok: true };
+      case 'quick-words': {
+        // Meanings of every word in a caption line at once, so hovering a word is instant.
+        const lang = await targetLang();
+        const { deeplKey } = await getKeys();
+        const words = [...new Set(msg.words)].filter((w) => !quickCache.has(lang + '|' + w.toLowerCase()));
+        if (words.length) {
+          let out = null;
+          if (deeplKey) { try { out = await deeplTranslate(words, deeplKey, msg.sentence, lang); } catch (_) { /* next */ } }
+          if (!out) { try { out = await googleMany(words, lang); } catch (_) { /* next */ } }
+          if (!out) { try { out = await llmTranslate(words, lang); } catch (_) { /* give up */ } }
+          if (out) words.forEach((w, i) => { if (out[i]) quickCache.set(lang + '|' + w.toLowerCase(), out[i]); });
+        }
+        const map = {};
+        for (const w of msg.words) { const t = quickCache.get(lang + '|' + w.toLowerCase()); if (t) map[w.toLowerCase()] = t; }
+        return { ok: true, lang, map };
+      }
       case 'lookup':
         return lookup(msg.word, msg.sentence, msg.quick);
       case 'save-word': {

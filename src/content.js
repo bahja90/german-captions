@@ -1409,6 +1409,7 @@
     if (!span || !settings.hoverPeek || popup) return;
     if (peekEl && peekEl.dcSpan === span) return;
     hidePeek();
+    prefetchLine(span.parentElement);
     peekT = setTimeout(() => showPeek(span), 250);
   }
   function onPeekOut(e) {
@@ -1416,6 +1417,24 @@
     if (span && e.relatedTarget && span.contains(e.relatedTarget)) return;
     hidePeek();
   }
+  // First hover on a line: fetch the meanings of all its words in one request.
+  const linePending = new Map();
+  function prefetchLine(line) {
+    if (!line) return null;
+    const sentence = line.textContent;
+    const lang = settings.targetLang;
+    const k = lang + '|' + sentence;
+    if (linePending.has(k)) return linePending.get(k);
+    const words = [...line.querySelectorAll('.dc-word')].map((w) => DC.normalizeWord(w.textContent)).filter(Boolean);
+    const p = send({ type: 'quick-words', words, sentence }).then((res) => {
+      if (res && res.ok && res.lang === lang) for (const w in res.map) peekCache.set(w + '|' + lang, { translation: res.map[w] });
+      return res;
+    });
+    linePending.set(k, p);
+    if (linePending.size > 50) linePending.delete(linePending.keys().next().value);
+    return p;
+  }
+
   async function showPeek(span) {
     if (!span.isConnected || popup) return;
     const word = DC.normalizeWord(span.textContent);
@@ -1434,6 +1453,7 @@
     place();
     const me = peekEl;
     let res = peekCache.get(key);
+    if (!res) { await prefetchLine(span.parentElement); res = peekCache.get(key); }
     if (!res) {
       res = await send({ type: 'lookup', quick: true, word, sentence: span.parentElement ? span.parentElement.textContent : '' });
       if (res && (res.translation || res.grammar)) peekCache.set(key, res);
