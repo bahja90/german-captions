@@ -191,11 +191,11 @@ async function geminiText({ system, user, model }) {
   let lastBusy = false;
   for (const m of models) {
     // A model that hangs (it happens on busy free tiers) must not freeze the explainer: give each
-    // try 20 seconds, then move on to the next free model.
+    // try 12 seconds, then move on to the next free model.
     let r;
     try {
       r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(m) + ':generateContent', {
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(12000),
       method: 'POST',
       headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
       body: JSON.stringify({
