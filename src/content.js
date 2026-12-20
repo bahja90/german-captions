@@ -5,7 +5,7 @@
   const FROM_MAIN = 'dual-captions:main';
   const FROM_CONTENT = 'dual-captions:content';
 
-  const DEFAULTS = { enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', autoPause: false, wordColors: true, knownTop: 0 };
+  const DEFAULTS = { targetLang: 'en', enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', autoPause: false, wordColors: true, knownTop: 0 };
   let settings = { ...DEFAULTS };
   const SITE = /(^|\.)netflix\.com$/.test(location.hostname) ? 'netflix' : 'youtube';
 
@@ -38,6 +38,16 @@
   }
 
   let root, box, badge, notice, popup, tools, panel, panelList;
+
+  // Translations are in English or Arabic (settings.targetLang). Every translated piece of text
+  // gets its language and dir="auto", so Arabic reads right to left and English left to right.
+  const LANG_NAME = { en: 'English', ar: 'Arabic' };
+  function langName() { return LANG_NAME[settings.targetLang] || 'English'; }
+  function tr(tag, cls, children) {
+    return el(tag, (cls ? cls + ' ' : '') + 'dc-tl', children, { lang: settings.targetLang, dir: 'auto' });
+  }
+  // Tell the page scripts which language to fetch the site's own translation in.
+  function postConfig() { window.postMessage({ source: FROM_CONTENT, type: 'config', lang: settings.targetLang }, location.origin); }
 
   function ensureOverlay() {
     const player = playerEl();
@@ -76,6 +86,7 @@
     if (!root) return;
     root.style.display = settings.enabled ? '' : 'none';
     root.style.setProperty('--dc-size', settings.fontSize + 'px');
+    root.dataset.tl = settings.targetLang;
     root.classList.toggle('dc-has-cues', state.cues.length > 0 || state.live.on);
     root.classList.toggle('dc-no-de', !settings.showDe);
     root.classList.toggle('dc-no-en', !settings.showEn);
@@ -205,10 +216,10 @@
     turns.forEach((t, i) => {
       const turn = el('div', 'dc-turn' + (multi ? ' dc-speaker-' + ((t.spk == null ? i : t.spk) % 4) : ''));
       if (t.de) turn.append(germanLine(t.de));
-      if (t.en) turn.append(el('div', 'dc-en', t.en));
+      if (t.en) turn.append(tr('div', 'dc-en', t.en));
       if (turn.childNodes.length) box.append(turn);
     });
-    if (tail) box.append(el('div', 'dc-turn', el('div', 'dc-en', tail)));
+    if (tail) box.append(el('div', 'dc-turn', tr('div', 'dc-en', tail)));
     box.style.visibility = box.childNodes.length ? 'visible' : 'hidden';
   }
 
@@ -281,7 +292,9 @@
     state.isAuto = msg.isAuto;
     const cues = DC.cuesFromJson3(msg.de, msg.isAuto);
     if (!cues.length) { state.status = 'error'; state.message = 'German captions were empty'; setBadge('German captions were empty', 5000); return; }
-    // Show YouTube's free English right away, then upgrade to DeepL if configured.
+    // The page script may still have fetched the site's translation in the previous language.
+    if (msg.lang && msg.lang !== settings.targetLang) { msg = { ...msg, en: null }; postConfig(); }
+    // Show YouTube's free translation right away, then upgrade to DeepL if configured.
     const ytEn = msg.en ? DC.alignEnglish(cues, msg.en) : [];
     cues.forEach((c, i) => { c.en = ytEn[i] || ''; });
     state.cues = cues;
@@ -304,8 +317,9 @@
     const req = { type: 'translate-batch', cacheKey: 'v:' + videoId + (msg.isAuto ? ':a' : '') + (msg.cc ? ':cc' : '') + (msg.cacheTag || '') + ':s', texts, allowFallback: true };
     let res = await send(req);
     if (!res && state.videoId === videoId) { await new Promise((r) => setTimeout(r, 1500)); res = await send(req); }
-    if (!res && state.videoId === videoId) setBadge('English translation failed to load. Reload the page to try again.', 6000);
+    if (!res && state.videoId === videoId) setBadge(langName() + ' translation failed to load. Reload the page to try again.', 6000);
     if (state.videoId !== videoId) return;
+    if (res && res.lang && res.lang !== settings.targetLang) return;
     if (res && res.ok) {
       let k = 0;
       cues.forEach((c) => {
@@ -316,7 +330,7 @@
       state.activeIndex = -2;
       schedulePanel();
     } else if (res && res.error && res.error !== 'no-key') {
-      setBadge('Translation: ' + res.error + (state.englishSource === 'youtube' ? ' (using YouTube English)' : ''), 6000);
+      setBadge('Translation: ' + res.error + (state.englishSource === 'youtube' ? ' (using YouTube’s translation)' : ''), 6000);
     }
   }
 
@@ -352,7 +366,7 @@
     } else if (msg.type === 'netflix-ttml') {
       if (msg.videoId !== state.videoId) resetForVideo(msg.videoId);
       if (msg.audioLang != null && msg.audioLang !== state.audioLang) state.audioLang = msg.audioLang;
-      state.subs = { videoId: msg.videoId, de: dfxpToEvents(msg.text), en: msg.enText ? dfxpToEvents(msg.enText) : null, cc: msg.cc };
+      state.subs = { videoId: msg.videoId, de: dfxpToEvents(msg.text), en: msg.enText ? dfxpToEvents(msg.enText) : null, cc: msg.cc, lang: msg.lang };
       const closed = state.dub && state.dub.closed;
       state.dub = msg.dubMismatch ? { ...msg.dubMismatch, closed } : null;
       if (state.live.on) return;
@@ -478,9 +492,9 @@
       rebuildCues();
       // Translate whole sentences, so a sentence split over two lines gets one correct English.
       const sentences = [...new Set(chunk.units.map((u) => u.sentence))];
-      const tr = await send({ type: 'translate-batch', cacheKey: 'v:' + sm.videoId + ':s' + r.from + ':' + sm.model, texts: sentences, allowFallback: true });
+      const res2 = await send({ type: 'translate-batch', cacheKey: 'v:' + sm.videoId + ':s' + r.from + ':' + sm.model, texts: sentences, allowFallback: true });
       if (state.smart !== sm) return;
-      if (tr && tr.ok) chunk.units.forEach((u) => { u.en = tr.translations[sentences.indexOf(u.sentence)] || ''; });
+      if (res2 && res2.ok && (!res2.lang || res2.lang === settings.targetLang)) chunk.units.forEach((u) => { u.en = res2.translations[sentences.indexOf(u.sentence)] || ''; });
       rebuildCues();
     } catch (e) {
       chunk.status = 'error';
@@ -577,7 +591,7 @@
     added.forEach((t, i) => { t.en = res && res.ok ? res.translations[i] : '\u2009'; }); // thin space: no '…' placeholder
     if (!(res && res.ok) && Date.now() - (state.live.errAt || 0) > 30000) {
       state.live.errAt = Date.now();
-      setBadge('English unavailable: ' + ((res && res.error) || 'no answer'), 6000);
+      setBadge(langName() + ' unavailable: ' + ((res && res.error) || 'no answer'), 6000);
     }
     liveRender();
   }
@@ -709,7 +723,7 @@
     const subs = state.subs && state.subs.videoId === state.videoId ? state.subs : null;
     const heard = d && d.cues.length ? d.cues : null;
     renderNotice();
-    if (!heard) { if (subs) onCaptions({ videoId: subs.videoId, isAuto: false, de: subs.de, en: subs.en, enSource: 'netflix', cc: subs.cc }); return; }
+    if (!heard) { if (subs) onCaptions({ videoId: subs.videoId, isAuto: false, de: subs.de, en: subs.en, enSource: 'netflix', cc: subs.cc, lang: subs.lang }); return; }
     let events = dubEvents(heard).events;
     if (!d.complete && subs) {
       const keep = subs.de.events.filter((e) => !inRanges((e.tStartMs + e.dDurationMs / 2) / 1000, d.ranges));
@@ -859,7 +873,7 @@
       const mm = Math.floor(c.start / 60), ss = Math.floor(c.start % 60);
       const row = el('div', 'dc-prow' + spk, [
         el('button', 'dc-ptime', mm + ':' + String(ss).padStart(2, '0'), { title: 'Jump here', 'data-i': String(i) }),
-        el('div', 'dc-pbody', [germanLine(c.text), c.en ? el('div', 'dc-pen', c.en) : '']),
+        el('div', 'dc-pbody', [germanLine(c.text), c.en ? tr('div', 'dc-pen', c.en) : '']),
         el('button', 'dc-pspeak', icon('speak'), { title: 'Hear this line', 'data-i': String(i) }),
       ]);
       row.dataset.i = String(i);
@@ -996,18 +1010,18 @@
       return;
     }
     const d = res.data || {};
-    if (d.translation) body.append(el('div', 'dc-x-tr', d.translation));
-    if (d.literal) body.append(el('div', 'dc-x-lit', [el('span', 'dc-muted', 'Word for word: '), d.literal]));
+    if (d.translation) body.append(tr('div', 'dc-x-tr', d.translation));
+    if (d.literal) body.append(el('div', 'dc-x-lit', [el('span', 'dc-muted', 'Word for word: '), tr('span', '', d.literal)]));
     const section = (title, items, fn) => {
       if (!Array.isArray(items) || !items.length) return;
       body.append(el('div', 'dc-x-h', title), el('div', 'dc-x-list', items.map(fn)));
     };
     section('Idioms and expressions', d.phrases, (p) => el('div', 'dc-x-item', [
-      el('div', '', [el('b', 'dc-x-de', p.de || ''), ' ', el('span', 'dc-x-en', p.en ? '= ' + p.en : '')]),
-      p.note ? el('div', 'dc-x-note', p.note) : '',
+      el('div', '', [el('b', 'dc-x-de', p.de || ''), ' = ', tr('span', 'dc-x-en', p.en || '')]),
+      p.note ? tr('div', 'dc-x-note', p.note) : '',
     ]));
-    section('Grammar', d.grammar, (g) => el('div', 'dc-x-item', [el('b', 'dc-x-gp', g.point || ''), g.note ? el('div', 'dc-x-note', g.note) : '']));
-    section('Useful words', d.words, (x) => el('span', 'dc-x-chip', [el('b', '', x.de || ''), ' ' + (x.en || '')]));
+    section('Grammar', d.grammar, (g) => el('div', 'dc-x-item', [tr('b', 'dc-x-gp', g.point || ''), g.note ? tr('div', 'dc-x-note', g.note) : '']));
+    section('Useful words', d.words, (x) => el('span', 'dc-x-chip', [el('b', '', x.de || ''), ' ', tr('span', '', x.en || '')]));
     if (!body.childNodes.length) body.append(el('div', 'dc-muted', 'Nothing special in this line.'));
   }
 
@@ -1073,7 +1087,7 @@
     if (res && res.grammar) grammarEl.textContent = res.grammar;
     ctx.textContent = '';
     if (res && res.translation) {
-      ctx.append(el('b', '', res.translation), ' ',
+      ctx.append(tr('b', '', res.translation), ' ',
         el('span', 'dc-muted', 'in this sentence' + (res.translationSource ? ' · ' + res.translationSource : '')));
     } else if (!(res && res.entries && res.entries.length)) ctx.append(el('span', 'dc-muted', 'No translation available'));
     // Inflected forms (Kraftwerks, ging) rank by their base word (Kraftwerk, gehen).
@@ -1088,7 +1102,11 @@
       for (const en of res.entries) {
         const pos = el('div', 'dc-pos', en.partOfSpeech);
         if (en.lemma && en.lemma !== word) pos.append(' · ', el('i', '', en.lemma));
-        defs.append(pos, el('ol', '', en.definitions.map((d) => el('li', '', d))));
+        defs.append(pos, el('ol', '', en.definitions.map((d, k) => {
+          const li = res.lang && res.lang !== 'en' ? tr('li', '', d) : el('li', '', d);
+          if (en.original && en.original[k] && en.original[k] !== d) li.title = en.original[k];
+          return li;
+        })));
       }
     } else defs.append(el('div', 'dc-muted', 'No dictionary entry found.'));
 
@@ -1121,7 +1139,7 @@
     else if (msg.type === 'reload') window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
   });
 
-  chrome.storage.sync.get(DEFAULTS, (s) => { settings = { ...DEFAULTS, ...s }; applySettings(); recolorWords(); });
+  chrome.storage.sync.get(DEFAULTS, (s) => { settings = { ...DEFAULTS, ...s }; applySettings(); recolorWords(); postConfig(); });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.wordStatus) { wordStatus = changes.wordStatus.newValue || {}; recolorWords(); return; }
     if (area !== 'sync') return;
@@ -1132,6 +1150,17 @@
     applySettings();
     if ((changes.smartSpeakers || changes.llmModel) && state.videoId) window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
     if (changes.translator && prevTranslator !== settings.translator) window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+    // New translation language: drop the old translations and fetch everything again.
+    if (changes.targetLang) {
+      closePopup();
+      state.cues.forEach((c) => { c.en = ''; c.enParts = null; });
+      state.live.finals.forEach((t) => { t.en = ''; });
+      if (state.smart) state.smart.chunks.forEach((c) => { if (c.units) c.units.forEach((u) => { u.en = ''; }); });
+      state.activeIndex = -2;
+      schedulePanel();
+      postConfig();
+      window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+    }
   });
 
   // Content scripts load after the page; ask the main-world script to (re)send data.

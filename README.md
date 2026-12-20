@@ -23,6 +23,9 @@ Shows German captions and English captions together on YouTube. Click any German
 
 Buttons at the top left of the video, plus keyboard shortcuts: **A** previous line, **D** next line, **S** repeat this line, **Z** slow speed (0.75×), **X** pause after each line, **V** transcript panel (every line, click a time to jump, click a word for its card). In a word card, 🔊 reads the word aloud with your computer's German voice, and the grammar line shows the article, genitive and plural (nouns) or the main verb forms.
 
+## English or Arabic
+The translation can be **English or Arabic**. Switch it with **Translate into** in the toolbar menu (or Settings → Translation). Arabic changes the line under each German caption (shown right to left), the meaning in word cards (dictionary meanings are translated into Arabic; hover one to see the English original), the ✨ explainer (notes in Arabic), and Live listen. On Netflix the extension uses Netflix's own Arabic subtitles when the title has them, otherwise DeepL (if a key is set), free Google Translate, or your free Google AI key. On YouTube it uses YouTube's Arabic machine translation first, then upgrades it the same way.
+
 ## Netflix
 Open any title that has German subtitles (for example the German series *Dark*). Start playing; the extension asks Netflix for its German subtitle file and shows German + English with the same tools as on YouTube. If you reloaded the extension while Netflix was open, reload the Netflix tab once. You don't need to switch Netflix's own subtitles on; the extension hides them while it runs.
 

@@ -1,7 +1,19 @@
 // Service worker: translation (DeepL), dictionary lookups (Wiktionary),
 // saved words, and starting/stopping live speech-to-text.
 
-const SYNC_DEFAULTS = { enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', wordColors: true, knownTop: 0 };
+const SYNC_DEFAULTS = { targetLang: 'en', enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', wordColors: true, knownTop: 0 };
+
+// Translation language: German captions are translated into English or Arabic.
+const LANGS = {
+  en: { name: 'English', deepl: 'EN-US', google: 'en' },
+  ar: { name: 'Arabic', deepl: 'AR', google: 'ar' },
+};
+async function targetLang() {
+  const { targetLang: t = 'en' } = await chrome.storage.sync.get('targetLang');
+  return LANGS[t] ? t : 'en';
+}
+// Cache keys for English stay as they were, so existing caches keep working.
+function langKey(key, lang) { return key && lang !== 'en' ? key + ':' + lang : key; }
 
 async function getKeys() {
   const { deeplKey = '', deepgramKey = '' } = await chrome.storage.local.get(['deeplKey', 'deepgramKey']);
@@ -13,11 +25,11 @@ function deeplEndpoint(key) {
   return key.endsWith(':fx') ? 'https://api-free.deepl.com/v2/translate' : 'https://api.deepl.com/v2/translate';
 }
 
-async function deeplTranslate(texts, key, context) {
+async function deeplTranslate(texts, key, context, lang = 'en', source = 'DE') {
   const out = [];
   for (let i = 0; i < texts.length; i += 50) {
     const chunk = texts.slice(i, i + 50);
-    const body = { text: chunk, source_lang: 'DE', target_lang: 'EN-US' };
+    const body = { text: chunk, source_lang: source, target_lang: LANGS[lang].deepl };
     if (context) body.context = context;
     const r = await fetch(deeplEndpoint(key), {
       method: 'POST',
@@ -40,9 +52,9 @@ async function deeplTranslate(texts, key, context) {
 let googleBlockedUntil = 0;
 const GOOGLE_BLOCKED = 'Google Translate is pausing free requests from your network for a while';
 
-async function googlePost(text) {
+async function googlePost(text, lang = 'en', source = 'de') {
   if (Date.now() < googleBlockedUntil) throw new Error(GOOGLE_BLOCKED);
-  const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=de&tl=en&dt=t', {
+  const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=' + source + '&tl=' + LANGS[lang].google + '&dt=t', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded;charset=UTF-8' },
     body: 'q=' + encodeURIComponent(text),
@@ -56,10 +68,10 @@ async function googlePost(text) {
   return (j[0] || []).map((p) => p[0]).join('');
 }
 
-async function googleTranslateWord(word) { return googlePost(word); }
+async function googleTranslateWord(word, lang) { return googlePost(word, lang); }
 
 // Translate many lines: join them with newlines, ~3500 characters per request.
-async function googleMany(texts) {
+async function googleMany(texts, lang = 'en', source = 'de') {
   const out = new Array(texts.length).fill('');
   const chunks = [];
   let cur = [];
@@ -74,9 +86,9 @@ async function googleMany(texts) {
   let failures = 0, lastErr = null;
   for (const ch of chunks) {
     try {
-      const parts = (await googlePost(ch.map((x) => x.t).join('\n'))).split('\n');
+      const parts = (await googlePost(ch.map((x) => x.t).join('\n'), lang, source)).split('\n');
       if (parts.length === ch.length) ch.forEach((x, k) => { out[x.i] = parts[k].trim(); });
-      else for (const x of ch) out[x.i] = x.t ? await googlePost(x.t) : '';
+      else for (const x of ch) out[x.i] = x.t ? await googlePost(x.t, lang, source) : '';
     } catch (e) {
       failures++; lastErr = e;
       if (e.message === GOOGLE_BLOCKED) break;
@@ -87,17 +99,21 @@ async function googleMany(texts) {
 }
 
 // Subtitle translation with the free Gemini key: 80 lines per request, answered as a JSON list.
-const TRANSLATE_PROMPT = 'You translate German film and TV subtitles into natural, idiomatic English subtitles. ' +
-  'You get a JSON array of German lines in order. Use the neighbouring lines for context, but translate each line on its own. ' +
-  'Reply with JSON only: {"t": [...]} with exactly one English string per input line, in the same order.';
+const LLM_LANG = { en: 'natural, idiomatic English', ar: 'natural Arabic (clear Modern Standard Arabic, as in professional Arabic subtitles)' };
+function translatePrompt(lang, from = 'German') {
+  const name = LANGS[lang].name;
+  return 'You translate ' + from + ' film and TV subtitles into ' + LLM_LANG[lang] + ' subtitles. ' +
+    'You get a JSON array of ' + from + ' lines in order. Use the neighbouring lines for context, but translate each line on its own. ' +
+    'Reply with JSON only: {"t": [...]} with exactly one ' + name + ' string per input line, in the same order.';
+}
 
-async function llmTranslate(texts) {
+async function llmTranslate(texts, lang = 'en', from = 'German') {
   const model = await pickModel('gemini-3.5-flash-lite');
   if (!model) throw new Error('no-key');
   const out = [];
   for (let i = 0; i < texts.length; i += 80) {
     const part = texts.slice(i, i + 80);
-    const raw = await llmText({ system: TRANSLATE_PROMPT, user: JSON.stringify(part), model });
+    const raw = await llmText({ system: translatePrompt(lang, from), user: JSON.stringify(part), model });
     const m = raw.match(/\{[\s\S]*\}/);
     const t = (JSON.parse(m ? m[0] : raw).t || []).map((x) => String(x || ''));
     if (t.length !== part.length) throw new Error('translation came back with the wrong number of lines');
@@ -107,12 +123,12 @@ async function llmTranslate(texts) {
 }
 
 // Per-video translation cache so rewatching costs nothing.
-async function cachedBatch(cacheKey, texts, key) {
+async function cachedBatch(cacheKey, texts, key, lang) {
   if (cacheKey) {
     const hit = (await chrome.storage.local.get(cacheKey))[cacheKey];
     if (hit && hit.n === texts.length && hit.first === texts[0]) return hit.t;
   }
-  const t = await deeplTranslate(texts, key);
+  const t = await deeplTranslate(texts, key, null, lang);
   if (cacheKey) {
     await chrome.storage.local.set({ [cacheKey]: { n: texts.length, first: texts[0], t, at: Date.now() } });
     pruneCache();
@@ -220,13 +236,25 @@ function hashText(t) {
   return (h >>> 0).toString(36) + t.length;
 }
 
-const EXPLAIN_PROMPT = `You are a friendly German teacher helping an English speaker who is learning German by watching videos.
+const EXPLAIN_PROMPT_EN = `You are a friendly German teacher helping an English speaker who is learning German by watching videos.
 Explain the German sentence you are given. Reply with JSON only, in this exact shape:
 {"translation":"natural English translation",
  "literal":"word-for-word English, only if it differs a lot from the natural one, else empty",
  "phrases":[{"de":"idiom, slang or fixed expression as it appears","en":"meaning","note":"short usage note (register, when people say it)"}],
  "grammar":[{"point":"short name, e.g. Perfekt with sein","note":"one or two plain sentences on how it works in this sentence"}],
  "words":[{"de":"tricky word","en":"meaning in this sentence"}]}
+Rules: keep every note short and concrete. At most 3 phrases, 3 grammar points and 4 words. Use empty arrays when nothing fits.
+Speech-recognition captions may lack punctuation or contain small errors; explain the most likely intended sentence and do not comment on the errors.`;
+
+// Same shape for Arabic speakers: German stays German, everything explained is in Arabic.
+const EXPLAIN_PROMPT_AR = `You are a friendly German teacher helping an Arabic speaker who is learning German by watching videos.
+Explain the German sentence you are given. Write every explanation in clear Modern Standard Arabic; keep German words and phrases in German.
+Reply with JSON only, in this exact shape:
+{"translation":"natural Arabic translation",
+ "literal":"word-for-word Arabic, only if it differs a lot from the natural one, else empty",
+ "phrases":[{"de":"idiom, slang or fixed expression as it appears","en":"its meaning in Arabic","note":"short usage note in Arabic (register, when people say it)"}],
+ "grammar":[{"point":"short name in Arabic, with the German term in brackets, e.g. الماضي التام (Perfekt mit sein)","note":"one or two plain sentences in Arabic on how it works in this sentence"}],
+ "words":[{"de":"tricky word","en":"its meaning in Arabic in this sentence"}]}
 Rules: keep every note short and concrete. At most 3 phrases, 3 grammar points and 4 words. Use empty arrays when nothing fits.
 Speech-recognition captions may lack punctuation or contain small errors; explain the most likely intended sentence and do not comment on the errors.`;
 
@@ -339,16 +367,40 @@ async function grammarLine(word) {
 
 async function lookup(word, sentence) {
   const { deeplKey } = await getKeys();
+  const lang = await targetLang();
   const translationP = (async () => {
     if (deeplKey) {
-      try { return { text: (await deeplTranslate([word], deeplKey, sentence))[0], source: 'DeepL' }; } catch (_) { /* fall through */ }
+      try { return { text: (await deeplTranslate([word], deeplKey, sentence, lang))[0], source: 'DeepL' }; } catch (_) { /* fall through */ }
     }
-    try { return { text: await googleTranslateWord(word), source: 'Google' }; } catch (_) { return null; }
+    try { return { text: await googleTranslateWord(word, lang), source: 'Google' }; } catch (_) { /* fall through */ }
+    // Google blocked: the free Google AI key can still translate one word.
+    try { return { text: (await llmTranslate([word], lang))[0], source: 'Google AI' }; } catch (_) { return null; }
   })();
   const [tr, entries] = await Promise.all([translationP, wiktionaryLookup(word).catch(() => [])]);
   const base = entries.map((e) => e.lemma).find((l) => l && l.toLowerCase() !== word.toLowerCase()) || (entries[0] && entries[0].lemma) || word;
-  const grammar = await grammarLine(base);
-  return { translation: tr && tr.text, translationSource: tr && tr.source, entries, grammar };
+  const [grammar] = await Promise.all([grammarLine(base), lang !== 'en' ? translateDefinitions(entries, lang) : null]);
+  return { translation: tr && tr.text, translationSource: tr && tr.source, entries, grammar, lang };
+}
+
+// The dictionary (Wiktionary) is in English. For other languages, translate the meanings and
+// keep the English original next to each one (shown on hover) in case the translation is off.
+const defCache = new Map();
+async function translateDefinitions(entries, lang) {
+  const all = entries.flatMap((e) => e.definitions);
+  const todo = [...new Set(all.filter((d) => !defCache.has(lang + '|' + d)))];
+  if (todo.length) {
+    const { deeplKey } = await getKeys();
+    let t = null;
+    if (deeplKey) { try { t = await deeplTranslate(todo, deeplKey, null, lang, 'EN'); } catch (_) { t = null; } }
+    if (!t) { try { t = await googleMany(todo, lang, 'en'); } catch (_) { t = null; } }
+    if (!t || !t.every(Boolean)) { try { t = await llmTranslate(todo, lang, 'English dictionary'); } catch (_) { /* keep English */ } }
+    if (t) todo.forEach((d, i) => { if (t[i]) defCache.set(lang + '|' + d, t[i]); });
+    if (defCache.size > 3000) defCache.clear();
+  }
+  for (const e of entries) {
+    e.original = e.definitions;
+    e.definitions = e.definitions.map((d) => defCache.get(lang + '|' + d) || d);
+  }
 }
 
 // ---------- Live speech-to-text ----------
@@ -407,29 +459,30 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     switch (msg.type) {
       case 'translate-batch': {
         const { deeplKey } = await getKeys();
+        const lang = await targetLang();
         // Interim (still changing) text uses the free translator so it doesn't burn DeepL quota.
         if (msg.free) {
-          try { return { ok: true, source: 'google', translations: await googleMany(msg.texts) }; }
+          try { return { ok: true, source: 'google', lang, translations: await googleMany(msg.texts, lang) }; }
           catch (e) { return { ok: false, error: e.message }; }
         }
         if (!deeplKey) {
           if (!msg.allowFallback) return { ok: false, error: 'no-key' };
-          const cacheKey = msg.cacheKey && 'g' + msg.cacheKey;
+          const cacheKey = langKey(msg.cacheKey && 'g' + msg.cacheKey, lang);
           if (cacheKey) {
             const hit = (await chrome.storage.local.get(cacheKey))[cacheKey];
-            if (hit && hit.n === msg.texts.length && hit.first === msg.texts[0]) return { ok: true, source: 'google', translations: hit.t };
+            if (hit && hit.n === msg.texts.length && hit.first === msg.texts[0]) return { ok: true, source: 'google', lang, translations: hit.t };
           }
           let t = null, source = 'google', err = null;
-          try { t = await googleMany(msg.texts); } catch (e) { err = e; }
+          try { t = await googleMany(msg.texts, lang); } catch (e) { err = e; }
           // Google blocked or failed: use the free Google AI (Gemini) key if there is one.
           if (!t) {
-            try { t = await llmTranslate(msg.texts); source = 'gemini'; } catch (e) { if (e.message !== 'no-key') err = new Error(err.message + '; Google AI: ' + e.message); }
+            try { t = await llmTranslate(msg.texts, lang); source = 'gemini'; } catch (e) { if (e.message !== 'no-key') err = new Error(err.message + '; Google AI: ' + e.message); }
           }
           if (!t) return { ok: false, error: err.message };
           if (cacheKey && t.every(Boolean)) { await chrome.storage.local.set({ [cacheKey]: { n: msg.texts.length, first: msg.texts[0], t, at: Date.now() } }); }
-          return { ok: true, source, translations: t };
+          return { ok: true, source, lang, translations: t };
         }
-        try { return { ok: true, source: 'deepl', translations: await cachedBatch(msg.cacheKey, msg.texts, deeplKey) }; }
+        try { return { ok: true, source: 'deepl', lang, translations: await cachedBatch(langKey(msg.cacheKey, lang), msg.texts, deeplKey, lang) }; }
         catch (e) { return { ok: false, error: e.message }; }
       }
       case 'llm-turns': {
@@ -446,9 +499,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         if (!model) return { ok: false, error: 'no-key' };
         const sentence = String(msg.sentence || '').trim().slice(0, 600);
         if (!sentence) return { ok: false, error: 'empty' };
+        const lang = await targetLang();
         const user = 'Sentence: ' + sentence + (msg.context ? '\nSurrounding lines (for context only): ' + String(msg.context).slice(0, 600) : '');
         try {
-          const text = await cachedClaude('x:' + hashText(sentence), { system: EXPLAIN_PROMPT, user, model });
+          const text = await cachedClaude(langKey('x:' + hashText(sentence), lang), { system: lang === 'ar' ? EXPLAIN_PROMPT_AR : EXPLAIN_PROMPT_EN, user, model });
           const m = text.match(/\{[\s\S]*\}/);
           return { ok: true, data: JSON.parse(m ? m[0] : text) };
         } catch (e) { return { ok: false, error: e.message }; }

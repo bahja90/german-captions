@@ -1,11 +1,27 @@
-const DEFAULTS = { enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', wordColors: true };
+const DEFAULTS = { targetLang: 'en', enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', wordColors: true };
 const $ = (s) => document.querySelector(s);
-let tab = null, liveOn = false;
+let tab = null, liveOn = false, trName = 'English';
 
 function send(msg) { return chrome.runtime.sendMessage(msg).catch(() => null); }
 
 async function init() {
   const s = await chrome.storage.sync.get(DEFAULTS);
+  // Translation language: English or Arabic.
+  const LANG = { en: { name: 'English', chip: 'English' }, ar: { name: 'Arabic', chip: 'العربية' } };
+  const syncLang = (l) => {
+    document.querySelectorAll('#lang button').forEach((b) => { b.classList.toggle('on', b.dataset.lang === l); b.setAttribute('aria-checked', String(b.dataset.lang === l)); });
+    $('#sub').textContent = 'German + ' + LANG[l].name;
+    $('#trChip').textContent = LANG[l].chip;
+    $('#trChip').lang = l;
+    trName = LANG[l].name;
+  };
+  syncLang(LANG[s.targetLang] ? s.targetLang : 'en');
+  $('#lang').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    chrome.storage.sync.set({ targetLang: b.dataset.lang });
+    syncLang(b.dataset.lang);
+  });
   document.querySelectorAll('[data-key]').forEach((el) => {
     const k = el.dataset.key;
     if (el.type === 'checkbox') el.checked = !!s[k]; else el.value = s[k];
@@ -34,7 +50,7 @@ async function init() {
     const map = {
       idle: 'Open a video to start.',
       loading: 'Loading German captions…',
-      ready: `German ${st.isAuto ? 'auto-captions' : 'subtitles'} ready · ${st.cueCount} lines · English by ${st.englishSource === 'deepl' ? 'DeepL' : st.englishSource === 'google' ? 'Google Translate' : st.englishSource === 'youtube' ? 'YouTube' : st.englishSource === 'netflix' ? 'Netflix' : st.englishSource === 'gemini' ? 'Google AI' : '…'}`,
+      ready: `German ${st.isAuto ? 'auto-captions' : 'subtitles'} ready · ${st.cueCount} lines · ${trName} by ${st.englishSource === 'deepl' ? 'DeepL' : st.englishSource === 'google' ? 'Google Translate' : st.englishSource === 'youtube' ? 'YouTube' : st.englishSource === 'netflix' ? 'Netflix' : st.englishSource === 'gemini' ? 'Google AI' : '…'}`,
       'no-german': 'No German subtitles here. Try Live listen.',
       error: 'Problem: ' + st.message,
       live: 'Live listening is on.',

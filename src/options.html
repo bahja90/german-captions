@@ -13,7 +13,7 @@
     <p class="hint">Keys stay in this browser only. Both services have free tiers.</p>
     <label class="field"><span>DeepL API key <a href="https://www.deepl.com/pro-api" target="_blank">get a free key</a></span>
       <input id="deeplKey" type="password" placeholder="xxxxxxxx-xxxx-…:fx" autocomplete="off"></label>
-    <p class="hint">Gives much better English than YouTube's machine translation. The free plan covers about 500,000 characters a month, roughly 25 to 40 hours of video.</p>
+    <p class="hint">Gives much better English and Arabic than YouTube's machine translation. The free plan covers about 500,000 characters a month, roughly 25 to 40 hours of video.</p>
     <label class="field"><span>Deepgram API key <a href="https://console.deepgram.com/signup" target="_blank">get a key</a></span>
       <input id="deepgramKey" type="password" placeholder="Only needed for Live listen" autocomplete="off"></label>
     <p class="hint">Used only for Live listen on videos without German captions. Costs roughly €0.25 to €0.45 per hour of listening; new accounts get free credit.</p>
@@ -26,8 +26,12 @@
   </section>
 
   <section>
-    <h2>English captions</h2>
-    <label class="radio"><input type="radio" name="translator" value="auto"> DeepL when a key is set, otherwise Netflix's English subtitles or free Google Translate</label>
+    <h2>Translation</h2>
+    <label class="field"><span>Translate German into</span>
+      <select id="targetLang"><option value="en">English</option><option value="ar">Arabic (العربية)</option></select>
+    </label>
+    <p class="hint">Changes the line under each German caption, word meanings and the explainer. You can also switch it in the toolbar menu.</p>
+    <label class="radio"><input type="radio" name="translator" value="auto"> DeepL when a key is set, otherwise Netflix's own subtitles in your language or free Google Translate</label>
     <label class="radio"><input type="radio" name="translator" value="youtube"> On YouTube, always YouTube's machine translation (free, no key)</label>
   </section>
 
@@ -52,7 +56,7 @@
   <section>
     <h2>Saved words <span id="count" class="hint"></span></h2>
     <div class="actions"><button id="reviewBtn">📚 Review now</button> <button id="export">Export CSV</button> <button id="clear">Clear list</button></div>
-    <table id="words"><thead><tr><th>German</th><th>English</th><th>Sentence</th><th></th></tr></thead><tbody></tbody></table>
+    <table id="words"><thead><tr><th>German</th><th>Translation</th><th>Sentence</th><th></th></tr></thead><tbody></tbody></table>
   </section>
   <script src="options.js"></script>
 </body>

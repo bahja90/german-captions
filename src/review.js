@@ -111,7 +111,7 @@ async function fillBack(card) {
       const pos = document.createElement('div'); pos.className = 'pos';
       pos.textContent = en.partOfSpeech + (en.lemma && en.lemma !== card.word ? ' · ' + en.lemma : '');
       const ol = document.createElement('ol');
-      for (const d of en.definitions.slice(0, 3)) { const li = document.createElement('li'); li.textContent = d; ol.appendChild(li); }
+      for (const d of en.definitions.slice(0, 3)) { const li = document.createElement('li'); li.textContent = d; li.dir = 'auto'; ol.appendChild(li); }
       defs.append(pos, ol);
     }
   }

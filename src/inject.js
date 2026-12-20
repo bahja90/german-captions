@@ -83,6 +83,7 @@
 
   let loading = null;
   let loadedFor = null;
+  let target = 'en'; // translation language chosen in the extension (en | ar)
 
   async function load(force) {
     const videoId = currentUrlVideoId();
@@ -141,14 +142,15 @@
       deUrl.searchParams.delete('tlang');
       if (track.kind) deUrl.searchParams.set('kind', track.kind); else deUrl.searchParams.delete('kind');
       const enUrl = new URL(deUrl.toString());
-      enUrl.searchParams.set('tlang', 'en');
+      const lang = target;
+      enUrl.searchParams.set('tlang', lang);
 
       const [de, en] = await Promise.all([
         fetchJson(deUrl),
         fetchJson(enUrl).catch(() => null),
       ]);
       loadedFor = videoId;
-      post({ type: 'captions', videoId, isAuto: track.kind === 'asr', de, en });
+      post({ type: 'captions', videoId, isAuto: track.kind === 'asr', de, en, lang });
     } catch (e) {
       post({ type: 'error', videoId, message: String(e && e.message || e) });
     } finally {
@@ -160,6 +162,7 @@
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || ev.data.source !== FROM_CONTENT) return;
     if (ev.data.type === 'reload') load(true);
+    else if (ev.data.type === 'config' && ev.data.lang && ev.data.lang !== target) { target = ev.data.lang; if (loadedFor) load(true); }
   });
   // Safety net for navigations that don't fire the event.
   setInterval(() => {
