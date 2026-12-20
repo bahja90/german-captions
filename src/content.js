@@ -862,6 +862,7 @@
       mk('explain', icon('explain'), 'Explain this line: idioms, slang, grammar (E)', explainCurrent),
       mk('save', icon('bookmark'), 'Save this line for review (B)', saveLine),
       mk('mode', el('span', 'dc-tlabel', 'DE+EN'), 'German, translation or both (T)', cycleShow),
+      mk('lang', el('span', 'dc-tlabel', 'EN'), 'Translate into English or Arabic (R)', toggleLang),
     ]);
   }
 
@@ -880,7 +881,7 @@
     if (!settings.enabled || !(state.cues.length || state.live.on)) return;
     const k = e.key.toLowerCase();
     const acts = { a: () => goLine(-1), d: () => goLine(1), s: repeatLine, z: toggleSlow, x: toggleAutoPause, v: () => togglePanel(), e: explainCurrent,
-      g: () => nudge(-0.25), h: () => nudge(0.25), t: cycleShow, b: saveLine };
+      g: () => nudge(-0.25), h: () => nudge(0.25), t: cycleShow, b: saveLine, r: toggleLang };
     if (!acts[k]) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1179,6 +1180,8 @@
       const tl = (settings.targetLang || 'en').toUpperCase();
       m.textContent = settings.showDe && settings.showEn ? 'DE+' + tl : settings.showDe ? 'DE' : settings.showEn ? tl : 'Off';
     }
+    const lb = tools && tools.querySelector('[data-tool=lang] .dc-tlabel');
+    if (lb) { const ar = settings.targetLang === 'ar'; lb.textContent = ar ? 'عربي' : 'EN'; lb.lang = ar ? 'ar' : 'en'; }
   }
 
   function startDrag(e) {
@@ -1226,6 +1229,13 @@
   }
 
   // German only, translation only, or both (T).
+  // Switch the translation between English and Arabic (shared with the menu's "Translate into").
+  function toggleLang() {
+    const next = settings.targetLang === 'ar' ? 'en' : 'ar';
+    chrome.storage.sync.set({ targetLang: next });
+    setBadge(next === 'ar' ? 'Translating into Arabic · العربية' : 'Translating into English', 2000);
+  }
+
   function cycleShow() {
     const order = [[true, true], [true, false], [false, true]];
     const cur = order.findIndex(([d, t]) => d === !!settings.showDe && t === !!settings.showEn);
