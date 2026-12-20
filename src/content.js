@@ -1235,6 +1235,16 @@
     saveShow();
   }
 
+  // While the size slider moves and no line is on screen (between lines, or paused), show a
+  // sample line so the change is visible.
+  function previewCaption() {
+    if (box.childNodes.length && box.style.visibility !== 'hidden') return;
+    const c = state.cues[state.activeIndex >= 0 ? state.activeIndex : 0];
+    render([{ de: c ? c.text : 'So sehen die Untertitel aus.', en: c ? c.en || '' : 'This is how the captions look.' }], '');
+    clearTimeout(previewCaption.t);
+    previewCaption.t = setTimeout(() => { state.activeIndex = -2; if (state.live.on || !state.cues.length) render([], ''); }, 2500);
+  }
+
   // ---------- Per-show memory ----------
   // The last German / translation choice, translation language and timing nudge are kept per show
   // (Netflix series or film, YouTube channel) and come back the next time it plays.
@@ -1452,6 +1462,14 @@
     if (msg.type === 'status') {
       reply({ videoId: state.videoId, title: state.title, status: state.status, message: state.message,
         isAuto: state.isAuto, cueCount: state.cues.length, englishSource: state.englishSource, live: state.live.on, dub: state.dub && !state.live.on && !dubReady() ? state.dub.original || 'original' : null, dubReady: dubReady() });
+    } else if (msg.type === 'preview') {
+      // Popup slider moving: show the new size or height on the captions right away.
+      if (['fontSize', 'capPos'].includes(msg.key)) {
+        settings[msg.key] = msg.value;
+        ensureOverlay();
+        applySettings();
+        if (msg.key === 'fontSize') previewCaption();
+      }
     } else if (msg.type === 'asr') onAsr(msg);
     else if (msg.type === 'live') setLive(msg.on);
     else if (msg.type === 'live-error') { setLive(false); setBadge('Live listening: ' + msg.message, 7000); }

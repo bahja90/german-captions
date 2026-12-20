@@ -31,7 +31,12 @@ async function init() {
     let t = null;
     const write = () => { clearTimeout(t); chrome.storage.sync.set({ [k]: el.type === 'checkbox' ? el.checked : Number(el.value) }); };
     if (el.type === 'range') {
-      el.addEventListener('input', () => { showVals(); clearTimeout(t); t = setTimeout(write, 200); });
+      el.addEventListener('input', () => {
+        showVals();
+        // Live preview on the video while sliding; the setting itself is saved once the slider settles.
+        if (tab) chrome.tabs.sendMessage(tab.id, { type: 'preview', key: k, value: Number(el.value) }, () => void chrome.runtime.lastError);
+        clearTimeout(t); t = setTimeout(write, 400);
+      });
       el.addEventListener('change', write);
     } else el.addEventListener('input', write);
   });
