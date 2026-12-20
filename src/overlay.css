@@ -224,3 +224,6 @@ html.dc-active .player-timedtext { display: none !important; }
 .dc-match-ok { color: #4fd18b; background: #4fd18b1f; }
 .dc-match-warn { color: #f2c94c; background: #f2c94c1f; cursor: pointer; }
 .dc-match-live { color: #ef6b5b; background: #ef6b5b1f; }
+
+/* ---- Netflix ad break: hide captions and tools ---- */
+.dc-root.dc-ad .dc-box, .dc-root.dc-ad .dc-tools, .dc-root.dc-ad .dc-notice, .dc-root.dc-ad .dc-panel { display: none !important; }

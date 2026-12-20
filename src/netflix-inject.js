@@ -180,10 +180,56 @@
     else if (m.type === 'play') { const p = player(); if (p) p.play(); }
   });
 
+  // Ads (Netflix's plan with ads): tell the overlay so it hides the captions meanwhile.
+  // Two signals: Netflix's ad markers on the page, and the video moving while the episode's
+  // own clock (the player API's current time) stands still.
+  const AD_SEL = '.watch-video--ad-playing, .ad-badge, [data-uia="ad-badge"], [data-uia="ad-countdown"], ' +
+    '[data-uia="ad-timer"], [data-uia="ad-banner"], [data-uia="ads-info-container"], [data-uia="ads-info-text"], [data-uia*="ad-break"]';
+  function visible(el) {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) > 0.05;
+  }
+  let adOn = false, lastCt = null, lastVt = null, stuck = 0;
+  // If ads are spliced into the same video, the <video> clock runs ahead of the episode clock
+  // by the ads' length. Send that gap so captions follow the episode's own time.
+  let offset = 0;
+  const gaps = [];
+  setInterval(() => {
+    let dom = false;
+    try { dom = [...document.querySelectorAll(AD_SEL)].some(visible); } catch (_) { /* ignore */ }
+    const v = document.querySelector('video');
+    const p = player();
+    if (v && p && !v.paused && !v.seeking) {
+      let ct = null;
+      try { ct = p.getCurrentTime(); } catch (_) { /* ignore */ }
+      if (ct != null && lastCt != null && lastVt != null) {
+        const dv = v.currentTime - lastVt, dc = (ct - lastCt) / 1000;
+        stuck = Math.abs(dv) > 0.15 && Math.abs(dc) < 0.01 ? stuck + 1 : 0;
+      }
+      lastCt = ct; lastVt = v.currentTime;
+    } else { stuck = 0; lastCt = lastVt = null; }
+    const on = dom || stuck >= 3;
+    if (on !== adOn) { adOn = on; post({ type: 'ad', on }); gaps.length = 0; }
+    if (v && p && !on && !v.seeking) {
+      let ct = null;
+      try { ct = p.getCurrentTime(); } catch (_) { /* ignore */ }
+      if (ct != null) {
+        gaps.push(v.currentTime - ct / 1000);
+        if (gaps.length > 5) gaps.shift();
+        // The episode clock updates a few times a second, so small gaps are just that lag.
+        const med = [...gaps].sort((a, b) => a - b)[gaps.length >> 1];
+        const next = gaps.length >= 3 && Math.abs(med) > 1 ? Math.round(med * 10) / 10 : (gaps.length >= 3 ? 0 : offset);
+        if (Math.abs(next - offset) >= 0.3) { offset = next; post({ type: 'clock', offset }); }
+      }
+    }
+  }, 300);
+
   // Netflix is a single-page app: watch for moving to another title or episode.
   let lastPath = location.pathname;
   setInterval(() => {
-    if (location.pathname !== lastPath) { lastPath = location.pathname; announced = null; }
+    if (location.pathname !== lastPath) { lastPath = location.pathname; announced = null; offset = 0; gaps.length = 0; }
     announce();
   }, 1000);
 })();

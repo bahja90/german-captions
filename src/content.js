@@ -44,7 +44,7 @@
     if (!player) return false;
     if (root && root.isConnected && root.parentElement === player) return true;
     root = document.createElement('div');
-    root.className = 'dc-root dc-site-' + SITE;
+    root.className = 'dc-root dc-site-' + SITE + (state.ad ? ' dc-ad' : '');
     badge = el('div', 'dc-badge');
     notice = el('div', 'dc-notice');
     notice.style.display = 'none';
@@ -226,6 +226,9 @@
   function video() {
     return SITE === 'youtube' ? document.querySelector('#movie_player video') : document.querySelector('.watch-video video, video');
   }
+  // The episode's own time. On Netflix with ads the <video> clock can include ad breaks, so the
+  // page script sends the gap ('clock' message) and captions follow the episode instead.
+  function vt(v) { return SITE === 'netflix' ? v.currentTime - (state.clockOffset || 0) : v.currentTime; }
   // Netflix's player crashes if its <video> is driven directly, so go through its own API there.
   function toMain(type, extra) { window.postMessage({ source: FROM_CONTENT, type, ...extra }, location.origin); }
   function pauseV(v) { if (SITE === 'netflix') toMain('pause'); else v.pause(); }
@@ -233,14 +236,14 @@
 
   function tick() {
     requestAnimationFrame(tick);
-    if (!settings.enabled || state.live.on || state.status !== 'ready') return;
+    if (!settings.enabled || state.live.on || state.status !== 'ready' || state.ad) return;
     const v = video();
     if (!v) return;
-    const i = DC.findCue(state.cues, v.currentTime);
+    const i = DC.findCue(state.cues, vt(v));
     // Auto-pause: stop shortly before the line ends so it can be replayed or studied.
     if (settings.autoPause && !v.paused && i >= 0) {
       const c = state.cues[i];
-      if (state.apDone !== i && v.currentTime >= Math.max(c.start + 0.4, c.end - 0.5)) { state.apDone = i; pauseV(v); }
+      if (state.apDone !== i && vt(v) >= Math.max(c.start + 0.4, c.end - 0.5)) { state.apDone = i; pauseV(v); }
     }
     if (i === state.activeIndex) return;
     if (i !== state.apDone) state.apDone = -1;
@@ -266,6 +269,7 @@
     state.dub = null;
     state.subs = null;
     state.audioLang = null;
+    state.clockOffset = 0;
     dubT.key = null; dubT.data = null;
     renderNotice();
     closePopup();
@@ -333,6 +337,14 @@
         setBadge('No German captions here. Open Dual Captions and press "Live listen".', 6000);
       }
       applySettings();
+    } else if (msg.type === 'clock') {
+      state.clockOffset = Number(msg.offset) || 0;
+      state.activeIndex = -2;
+    } else if (msg.type === 'ad') {
+      // Hide everything while a Netflix ad plays; Live listen ignores what it hears meanwhile.
+      state.ad = !!msg.on;
+      if (root) root.classList.toggle('dc-ad', state.ad);
+      if (state.ad) { closePopup(); show('', ''); state.activeIndex = -2; }
     } else if (msg.type === 'waiting') {
       if (!state.live.on && state.status === 'loading') setBadge('German captions will load when the video starts playing', 4000);
     } else if (msg.type === 'captions') {
@@ -404,7 +416,7 @@
 
   function currentChunk(sm) {
     const v = video();
-    const t = v ? v.currentTime : 0;
+    const t = v ? vt(v) : 0;
     for (let k = sm.chunks.length - 1; k >= 0; k--) if (t >= chunkRange(sm, k).t0) return k;
     return 0;
   }
@@ -534,7 +546,7 @@
   }
 
   async function onAsr(msg) {
-    if (!state.live.on) return;
+    if (!state.live.on || state.ad) return;
     if (msg.isFinal) addDubWords(msg.words || []);
     const turns = turnsFromWords(msg.words, DC.cleanText(msg.transcript));
     if (!msg.isFinal) {
@@ -626,7 +638,7 @@
       const v = video();
       if (!v) return;
       const now = Date.now();
-      const s = { w: now, t: v.currentTime, p: v.paused || v.readyState < 3 || v.seeking, r: v.playbackRate || 1 };
+      const s = { w: now, t: vt(v), p: v.paused || v.readyState < 3 || v.seeking || !!state.ad, r: v.playbackRate || 1 };
       const prev = hist[hist.length - 1];
       hist.push(s);
       while (hist.length && hist[0].w < now - 90000) hist.shift();
@@ -726,9 +738,9 @@
   function goLine(delta) {
     const v = video();
     if (!v || !state.cues.length) return;
-    const i = lastCueIndex(v.currentTime);
+    const i = lastCueIndex(vt(v));
     let j;
-    if (delta < 0) j = i >= 0 && v.currentTime - state.cues[i].start > 1.5 ? i : Math.max(0, i - 1);
+    if (delta < 0) j = i >= 0 && vt(v) - state.cues[i].start > 1.5 ? i : Math.max(0, i - 1);
     else j = Math.min(state.cues.length - 1, i + 1);
     seekTo(state.cues[j].start, true);
   }
@@ -736,7 +748,7 @@
   function repeatLine() {
     const v = video();
     if (!v || !state.cues.length) return;
-    const i = lastCueIndex(v.currentTime);
+    const i = lastCueIndex(vt(v));
     if (i >= 0) seekTo(state.cues[i].start, true);
   }
 
@@ -922,7 +934,7 @@
     }
     const v = video();
     if (!v || !state.cues.length) return null;
-    const i = state.activeIndex >= 0 ? state.activeIndex : lastCueIndex(v.currentTime);
+    const i = state.activeIndex >= 0 ? state.activeIndex : lastCueIndex(vt(v));
     if (i < 0) return null;
     return { text: state.cues[i].text, context: contextAt(i) };
   }
@@ -1084,7 +1096,7 @@
       saveBtn.classList.add('on');
       saveBtn.title = 'Saved';
       if (statusOf(key) === 'n') { await setWordStatus(key, 'l'); syncSeg(); }
-      await send({ type: 'save-word', entry: { word, translation: (res && res.translation) || '', sentence, videoId: state.videoId, t: v ? v.currentTime : 0, at: Date.now() } });
+      await send({ type: 'save-word', entry: { word, translation: (res && res.translation) || '', sentence, videoId: state.videoId, t: v ? vt(v) : 0, at: Date.now() } });
     });
   }
 
