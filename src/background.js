@@ -364,15 +364,16 @@ async function ensureOffscreen() {
   });
 }
 
-async function startLive(tabId, streamId) {
+// mode: 'live' (listen while watching) or 'prep' (play the episode fast and silently first).
+async function startLive(tabId, streamId, mode) {
   const { deepgramKey } = await getKeys();
   if (!deepgramKey) return { ok: false, error: 'Add a Deepgram API key in Settings first.' };
   if (liveTabId !== null) await stopLive();
   await ensureOffscreen();
   liveTabId = tabId;
   await chrome.storage.session.set({ liveTabId });
-  chrome.tabs.sendMessage(tabId, { type: 'live', on: true }).catch(() => {});
-  chrome.runtime.sendMessage({ target: 'offscreen', type: 'start', streamId, key: deepgramKey }).catch(() => {});
+  chrome.tabs.sendMessage(tabId, { type: 'live', on: true, mode: mode || 'live' }).catch(() => {});
+  chrome.runtime.sendMessage({ target: 'offscreen', type: 'start', streamId, key: deepgramKey, silent: mode === 'prep' }).catch(() => {});
   return { ok: true };
 }
 
@@ -387,13 +388,14 @@ async function stopLive() {
 
 // Keyboard shortcut (Alt+Shift+L): start or stop Live listen on the current tab. A shortcut
 // counts as the user invoking the extension, so tab capture is allowed without the menu.
+// Alt+Shift+P prepares the whole episode the same way.
 chrome.commands.onCommand.addListener(async (command, tab) => {
-  if (command !== 'toggle-live' || !tab || tab.id == null) return;
+  if (!/^(toggle-live|prepare-episode)$/.test(command) || !tab || tab.id == null) return;
   if (liveTabId === null) liveTabId = (await chrome.storage.session.get('liveTabId')).liveTabId ?? null;
   if (liveTabId === tab.id) { await stopLive(); return; }
   try {
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-    const r = await startLive(tab.id, streamId);
+    const r = await startLive(tab.id, streamId, command === 'prepare-episode' ? 'prep' : 'live');
     if (!r.ok) chrome.tabs.sendMessage(tab.id, { type: 'live-error', message: r.error }).catch(() => {});
   } catch (e) {
     chrome.tabs.sendMessage(tab.id, { type: 'live-error', message: 'Could not capture this tab: ' + (e && e.message || e) }).catch(() => {});
@@ -467,7 +469,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return { ok: true };
       }
       case 'live-start':
-        return startLive(msg.tabId, msg.streamId);
+        return startLive(msg.tabId, msg.streamId, msg.mode);
       case 'live-stop':
         return stopLive();
       case 'live-state': {

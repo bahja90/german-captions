@@ -1,12 +1,15 @@
 // Offscreen document: captures the tab's audio, keeps it audible, and streams
 // it to Deepgram for live German speech-to-text.
 let stream = null, playCtx = null, capCtx = null, node = null, socket = null, stopping = false;
+// Wall-clock time (ms) of the first audio sent to Deepgram: Deepgram's word times count from
+// there, so word time + t0 = when it was heard. The page maps that to a video time.
+let t0 = 0;
 
 function report(type, data) {
   chrome.runtime.sendMessage({ type, ...data }).catch(() => {});
 }
 
-async function start(streamId, key) {
+async function start(streamId, key, silent) {
   await stop();
   stopping = false;
   stream = await navigator.mediaDevices.getUserMedia({
@@ -14,8 +17,11 @@ async function start(streamId, key) {
     video: false,
   });
   // Capturing a tab mutes it; route the audio back to the speakers (normal quality).
-  playCtx = new AudioContext();
-  playCtx.createMediaStreamSource(stream).connect(playCtx.destination);
+  // When preparing an episode (played fast in the background) keep it silent instead.
+  if (!silent) {
+    playCtx = new AudioContext();
+    playCtx.createMediaStreamSource(stream).connect(playCtx.destination);
+  }
 
   // A second 16 kHz context feeds the speech service with raw PCM in 100 ms blocks.
   capCtx = new AudioContext({ sampleRate: 16000 });
@@ -33,14 +39,20 @@ async function start(streamId, key) {
   let opened = false;
   socket.onopen = () => {
     opened = true;
-    node.port.onmessage = (e) => { if (socket && socket.readyState === 1) socket.send(e.data); };
+    t0 = 0;
+    node.port.onmessage = (e) => {
+      if (!socket || socket.readyState !== 1) return;
+      if (!t0) t0 = Date.now() - 100; // this block holds the last 100 ms of audio
+      socket.send(e.data);
+    };
   };
   socket.onmessage = (ev) => {
     let j; try { j = JSON.parse(ev.data); } catch (_) { return; }
     if (j.type !== 'Results') return;
     const alt = j.channel && j.channel.alternatives && j.channel.alternatives[0];
     if (!alt) return;
-    const words = (alt.words || []).map((w) => ({ w: w.punctuated_word || w.word, s: w.speaker == null ? 0 : w.speaker }));
+    const words = (alt.words || []).map((w) => ({ w: w.punctuated_word || w.word, s: w.speaker == null ? 0 : w.speaker,
+      a: Math.round(t0 + w.start * 1000), b: Math.round(t0 + w.end * 1000) }));
     report('asr-result', { transcript: alt.transcript || '', isFinal: !!j.is_final, words });
   };
   socket.onerror = () => {};
@@ -67,6 +79,6 @@ async function stop() {
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.target !== 'offscreen') return;
-  if (msg.type === 'start') start(msg.streamId, msg.key).catch((e) => report('asr-error', { message: String(e.message || e) }));
+  if (msg.type === 'start') start(msg.streamId, msg.key, !!msg.silent).catch((e) => report('asr-error', { message: String(e.message || e) }));
   else if (msg.type === 'stop') stop();
 });

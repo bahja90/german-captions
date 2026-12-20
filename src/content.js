@@ -22,6 +22,12 @@
     dub: null,         // Netflix: { original } when the German subtitles don't match a German dub
   };
 
+  // Captions made from the audio (see "Captions made from the audio" below).
+  const PREP_RATE = 2;           // how fast the episode plays while it is being prepared
+  const dubT = { key: null, data: null, saveT: null };
+  const hist = [];               // recent {w: wall ms, t: video s, p: not playing, r: rate}
+  let sampleTimer = null;
+
   // ---------- DOM ----------
   // Build elements without innerHTML (YouTube enforces Trusted Types).
   function el(tag, cls, children, attrs) {
@@ -32,6 +38,7 @@
     return n;
   }
 
+  let prepCover = null;
   let root, box, badge, notice, popup, tools, panel, panelList;
 
   function ensureOverlay() {
@@ -91,18 +98,24 @@
   function renderNotice() {
     if (!notice) return;
     const d = state.dub;
-    if (!d || d.closed || state.live.on || !settings.enabled) { notice.style.display = 'none'; return; }
+    if (!d || d.closed || state.live.on || dubReady() || !settings.enabled) { notice.style.display = 'none'; return; }
     const from = d.original ? 'the ' + d.original + ' original' : 'the original language';
     const close = el('button', 'dc-notice-x', '✕', { title: 'Hide' });
     close.addEventListener('click', () => { d.closed = true; renderNotice(); });
     notice.replaceChildren(
       el('div', 'dc-notice-t', 'These German subtitles won’t match the German voices'),
       el('div', 'dc-notice-b', 'Netflix translated them from ' + from + ', and the German dub uses a different script. ' +
-        'To caption what the voices actually say, press ' + LIVE_KEY + ' (or Live listen in the Dual Captions menu).'),
+        'Press ' + PREP_KEY + ' to make captions from the German audio for the whole episode first' + prepMinutes() +
+        ', or ' + LIVE_KEY + ' to caption it live while you watch.'),
       close);
     notice.style.display = '';
   }
   const LIVE_KEY = /Mac/i.test(navigator.platform) ? '⌥⇧L' : 'Alt+Shift+L';
+  const PREP_KEY = /Mac/i.test(navigator.platform) ? '⌥⇧P' : 'Alt+Shift+P';
+  function prepMinutes() {
+    const v = video();
+    return v && v.duration ? ' (takes about ' + Math.max(1, Math.round(v.duration / PREP_RATE / 60)) + ' min, silently)' : '';
+  }
 
   // ---------- Word status (new / learning / known) and frequency ----------
   // wordStatus: { lowercased word: 'k' (known) | 'l' (learning) }, kept in chrome.storage.local.
@@ -163,12 +176,15 @@
   // turns: [{de, en}]; several turns mean several people are speaking.
   function render(turns, tail) {
     if (!ensureOverlay()) return;
+    const wasEmpty = !box.childNodes.length;
     box.textContent = '';
     const multi = turns.length > 1;
     box.classList.toggle('dc-multi', multi);
     const one = turns.length === 1 && turns[0].spk != null ? turns[0].spk % 4 : -1;
     for (let k = 0; k < 4; k++) box.classList.toggle('dc-spk-' + k, k === one);
-    box.classList.remove('dc-anim'); void box.offsetWidth; box.classList.add('dc-anim');
+    // Fade in only when a caption appears on an empty screen. Re-running it on every update
+    // (live captions change several times a second) made the text flash.
+    if (wasEmpty) { box.classList.remove('dc-anim'); void box.offsetWidth; box.classList.add('dc-anim'); }
     turns.forEach((t, i) => {
       const turn = el('div', 'dc-turn' + (multi ? ' dc-speaker-' + ((t.spk == null ? i : t.spk) % 4) : ''));
       if (t.de) turn.append(germanLine(t.de));
@@ -231,6 +247,9 @@
     state.smart = null;
     state.apDone = -1;
     state.dub = null;
+    state.subs = null;
+    state.audioLang = null;
+    dubT.key = null; dubT.data = null;
     renderNotice();
     closePopup();
     if (root) { show('', ''); schedulePanel(); }
@@ -250,7 +269,7 @@
     state.activeIndex = -2;
     applySettings();
     schedulePanel();
-    if (!state.dub) setBadge(msg.isAuto ? 'Dual captions on (German auto-captions)' : SITE === 'netflix' ? (msg.cc ? 'Dual captions on (Netflix German closed captions, matching the audio)' : 'Dual captions on (Netflix German subtitles)') : 'Dual captions on', 3000);
+    if (!state.dub && !msg.quiet) setBadge(msg.isAuto ? 'Dual captions on (German auto-captions)' : SITE === 'netflix' ? (msg.cc ? 'Dual captions on (Netflix German closed captions, matching the audio)' : 'Dual captions on (Netflix German subtitles)') : 'Dual captions on', 3000);
     if (msg.isAuto && settings.smartSpeakers) startSmart(msg.videoId, msg.de, cues);
 
     // 'YouTube English' only exists on YouTube; elsewhere always translate.
@@ -261,7 +280,7 @@
     // Translate each speaker's part on its own so German and English turns line up.
     cues.forEach((c) => { c.parts = DC.splitSpeakers(c.text); });
     const texts = cues.flatMap((c) => c.parts);
-    const req = { type: 'translate-batch', cacheKey: 'v:' + videoId + (msg.isAuto ? ':a' : '') + (msg.cc ? ':cc' : '') + ':s', texts, allowFallback: true };
+    const req = { type: 'translate-batch', cacheKey: 'v:' + videoId + (msg.isAuto ? ':a' : '') + (msg.cc ? ':cc' : '') + (msg.cacheTag || '') + ':s', texts, allowFallback: true };
     let res = await send(req);
     if (!res && state.videoId === videoId) { await new Promise((r) => setTimeout(r, 1500)); res = await send(req); }
     if (!res && state.videoId === videoId) setBadge('English translation failed to load. Reload the page to try again.', 6000);
@@ -286,6 +305,7 @@
     if (msg.type === 'video') {
       if (msg.videoId !== state.videoId) resetForVideo(msg.videoId);
       state.title = msg.title;
+      if (msg.audioLang != null && msg.audioLang !== state.audioLang) { state.audioLang = msg.audioLang; loadDub(); }
       if (state.live.on) return;
       if (msg.hasGerman) { state.status = 'loading'; state.message = ''; }
       else {
@@ -301,13 +321,13 @@
     } else if (msg.type === 'captions') {
       if (!state.live.on) onCaptions(msg);
     } else if (msg.type === 'netflix-ttml') {
-      if (state.live.on) return;
-      const changed = msg.videoId !== state.videoId;
-      onCaptions({ videoId: msg.videoId, isAuto: false, de: dfxpToEvents(msg.text), en: msg.enText ? dfxpToEvents(msg.enText) : null, enSource: 'netflix', cc: msg.cc });
-      // onCaptions resets per-video state first, so set the dub note after it.
-      const closed = !changed && state.dub && state.dub.closed;
+      if (msg.videoId !== state.videoId) resetForVideo(msg.videoId);
+      if (msg.audioLang != null && msg.audioLang !== state.audioLang) state.audioLang = msg.audioLang;
+      state.subs = { videoId: msg.videoId, de: dfxpToEvents(msg.text), en: msg.enText ? dfxpToEvents(msg.enText) : null, cc: msg.cc };
+      const closed = state.dub && state.dub.closed;
       state.dub = msg.dubMismatch ? { ...msg.dubMismatch, closed } : null;
-      renderNotice();
+      if (state.live.on) return;
+      loadDub().then(useCaptions);
     } else if (msg.type === 'error') {
       state.status = 'error';
       state.message = msg.message;
@@ -498,6 +518,8 @@
 
   async function onAsr(msg) {
     if (!state.live.on) return;
+    if (msg.isFinal) addDubWords(msg.words || []);
+    if (state.prep) return; // preparing: nothing is shown until the episode is done
     const turns = turnsFromWords(msg.words, DC.cleanText(msg.transcript));
     if (!msg.isFinal) {
       // Keep any English we already have for the same text, then refresh it in the background.
@@ -532,14 +554,218 @@
     liveRender();
   }
 
-  function setLive(on) {
+  function setLive(on, mode) {
     state.live = { on, interim: [], finals: [] };
     clearTimeout(liveTimer);
     ensureOverlay();
-    if (on) { state.status = 'live'; document.documentElement.classList.add('dc-active'); show('', ''); setBadge('Listening for German speech…', 4000); }
-    else { state.status = state.cues.length ? 'ready' : 'idle'; state.activeIndex = -2; show('', ''); setBadge('Live listening stopped', 2500); applySettings(); }
+    if (on) {
+      state.status = 'live'; document.documentElement.classList.add('dc-active'); show('', '');
+      startSampling();
+      if (mode === 'prep') startPrep(); else setBadge('Listening for German speech…', 4000);
+    } else {
+      stopSampling();
+      const prep = state.prep;
+      if (prep) endPrep(prep);
+      saveDub(true);
+      state.status = state.cues.length ? 'ready' : 'idle'; state.activeIndex = -2; show('', '');
+      if (!prep) setBadge('Live listening stopped', 2500);
+      applySettings();
+      useCaptions();
+    }
     renderNotice();
   }
+
+  // ---------- Captions made from the audio, kept with video times ----------
+  // Every finished line that live listening hears is stored with the video time it was spoken
+  // at, per episode and audio language. Played again (or after "Prepare episode"), the lines
+  // then show exactly when they are spoken, like normal subtitles.
+
+  function dubKey() { return state.videoId ? 'dub:' + state.videoId + ':' + (state.audioLang || '') : null; }
+  function dubReady() { const d = dubT.key === dubKey() && dubT.data; return !!(d && d.complete && d.cues.length); }
+
+  async function loadDub() {
+    const key = dubKey();
+    if (!key) return null;
+    if (dubT.key === key && dubT.data) return dubT.data;
+    const r = await new Promise((res) => chrome.storage.local.get(key, res));
+    if (dubKey() !== key) return null;
+    dubT.key = key;
+    dubT.data = (r && r[key]) || { cues: [], ranges: [], complete: false };
+    return dubT.data;
+  }
+  function dubData() {
+    const key = dubKey();
+    if (!key) return null;
+    if (dubT.key !== key || !dubT.data) { dubT.key = key; dubT.data = { cues: [], ranges: [], complete: false }; }
+    return dubT.data;
+  }
+  function saveDub(now) {
+    clearTimeout(dubT.saveT);
+    const go = () => { if (dubT.key && dubT.data && dubT.data.cues.length) chrome.storage.local.set({ [dubT.key]: dubT.data }); };
+    if (now) go(); else dubT.saveT = setTimeout(go, 3000);
+  }
+
+  function startSampling() {
+    hist.length = 0;
+    clearInterval(sampleTimer);
+    sampleTimer = setInterval(() => {
+      const v = video();
+      if (!v) return;
+      const now = Date.now();
+      const s = { w: now, t: v.currentTime, p: v.paused || v.readyState < 3 || v.seeking, r: v.playbackRate || 1 };
+      const prev = hist[hist.length - 1];
+      hist.push(s);
+      while (hist.length && hist[0].w < now - 90000) hist.shift();
+      // Remember which stretches of the episode have been heard.
+      const d = dubData();
+      if (d && prev && !prev.p && !s.p && s.t > prev.t && s.t - prev.t < 3) {
+        const last = d.ranges[d.ranges.length - 1];
+        if (last && Math.abs(prev.t - last[1]) < 1.5) last[1] = Math.max(last[1], s.t);
+        else d.ranges.push([prev.t, s.t]);
+      }
+    }, 100);
+  }
+  function stopSampling() { clearInterval(sampleTimer); sampleTimer = null; }
+
+  // Wall-clock time -> video time. null while paused, buffering, or the picture is frozen
+  // (an ad break, a seek), so stray audio isn't filed under the wrong moment.
+  function videoTimeAt(w) {
+    let i = hist.length - 1;
+    while (i >= 0 && hist[i].w > w) i--;
+    if (i < 0) return null;
+    const s = hist[i], n = hist[i + 1];
+    if (s.p) return null;
+    if (n && n.t <= s.t && !n.p) return null;
+    let t = s.t + (w - s.w) / 1000 * s.r;
+    if (n && n.t >= s.t) t = Math.min(t, n.t);
+    return t;
+  }
+
+  function addDubWords(words) {
+    const d = dubData();
+    if (!d) return;
+    const ws = words.filter((w) => w.a).map((w) => ({ w: w.w, s: w.s, t: videoTimeAt(w.a), e: videoTimeAt(w.b) }))
+      .filter((w) => w.t != null);
+    if (!ws.length) return;
+    const a = ws[0].t, b = Math.max(...ws.map((w) => w.e || w.t));
+    // Heard this stretch before (e.g. rewound): the new words replace the old ones.
+    d.cues = d.cues.filter((c) => c.end <= a + 0.05 || c.start >= b - 0.05);
+    let cur = null;
+    const prev = d.cues.filter((c) => c.start < a).pop();
+    // A sentence that Deepgram split across two results continues the previous line.
+    if (prev && prev.spk === ws[0].s && a - prev.end < 0.8 && !/[.!?…]$/.test(prev.text) && prev.text.length < 90) cur = prev;
+    for (const w of ws) {
+      const e = w.e != null && w.e > w.t ? w.e : w.t + 0.3;
+      const brk = !cur || w.s !== cur.spk || w.t - cur.end > 0.8 || cur.text.length > 90 ||
+        (/[.!?…]$/.test(cur.text) && cur.text.length >= 30);
+      if (brk) { cur = { start: +w.t.toFixed(2), end: +e.toFixed(2), text: w.w, spk: w.s }; d.cues.push(cur); }
+      else { cur.text += ' ' + w.w; cur.end = +e.toFixed(2); }
+    }
+    d.cues.sort((x, y) => x.start - y.start);
+    saveDub();
+  }
+
+  // Turn stored lines into the caption format, holding each a little after it's spoken.
+  function dubEvents(cues) {
+    return { events: cues.map((c, i) => {
+      const next = cues[i + 1] ? cues[i + 1].start : Infinity;
+      const end = Math.min(Math.max(c.end + 0.5, c.start + 1.4), next);
+      return { tStartMs: Math.round(c.start * 1000), dDurationMs: Math.round((end - c.start) * 1000), segs: [{ utf8: c.text }] };
+    }) };
+  }
+  const inRanges = (t, ranges) => ranges.some(([a, b]) => t >= a - 0.5 && t <= b + 0.5);
+
+  // Pick what to show: the episode's own German subtitles, the lines heard from the audio, or both
+  // (heard lines where we have them, subtitles elsewhere).
+  function useCaptions() {
+    if (state.live.on) return;
+    const d = dubT.key === dubKey() ? dubT.data : null;
+    const subs = state.subs && state.subs.videoId === state.videoId ? state.subs : null;
+    const heard = d && d.cues.length ? d.cues : null;
+    renderNotice();
+    if (!heard) { if (subs) onCaptions({ videoId: subs.videoId, isAuto: false, de: subs.de, en: subs.en, enSource: 'netflix', cc: subs.cc }); return; }
+    let events = dubEvents(heard).events;
+    if (!d.complete && subs) {
+      const keep = subs.de.events.filter((e) => !inRanges((e.tStartMs + e.dDurationMs / 2) / 1000, d.ranges));
+      events = events.concat(keep).sort((x, y) => x.tStartMs - y.tStartMs);
+    }
+    onCaptions({ videoId: state.videoId, isAuto: false, de: { events }, en: null, quiet: true, cacheTag: ':dub' + events.length });
+    setBadge(d.complete ? 'Captions from the German audio ✓' : 'Using the lines heard so far, Netflix subtitles elsewhere', 3500);
+  }
+
+  // ---------- Prepare episode: play it fast and silently once, so every line is ready ----------
+  function startPrep() {
+    const v = video();
+    if (!v) return;
+    const d = dubData();
+    if (!d) return;
+    d.cues = []; d.ranges = []; d.complete = false;
+    state.prep = { from: v.currentTime, key: dubKey(), path: location.pathname, timer: null, started: Date.now(), finishing: false };
+    showPrepCover();
+    if (SITE === 'netflix') toMain('seek', { time: 0 }); else v.currentTime = 0;
+    setTimeout(() => { const vv = video(); if (vv) vv.playbackRate = PREP_RATE; playV(vv); }, 700);
+    state.prep.timer = setInterval(prepTick, 500);
+  }
+
+  function prepTick() {
+    const p = state.prep;
+    if (!p || p.finishing) return;
+    const v = video();
+    if (location.pathname !== p.path) { finishPrep(true); return; } // Netflix jumped to the next episode
+    if (!v) return;
+    if (v.playbackRate !== PREP_RATE) v.playbackRate = PREP_RATE;
+    if (v.paused && Date.now() - p.started > 2000) playV(v);
+    const dur = v.duration || 0;
+    const frac = dur ? Math.min(1, v.currentTime / dur) : 0;
+    updatePrepCover(frac, dur ? (dur - v.currentTime) / PREP_RATE : 0);
+    if (v.ended || (dur && v.currentTime >= dur - 1.5)) finishPrep(true);
+  }
+
+  function finishPrep(ok) {
+    const p = state.prep;
+    if (!p || p.finishing) return;
+    p.finishing = true;
+    p.ok = ok;
+    send({ type: 'live-stop' }); // the answer comes back as setLive(false) -> endPrep
+    setTimeout(() => { if (state.prep === p) setLive(false); }, 3000);
+  }
+
+  function endPrep(p) {
+    clearInterval(p.timer);
+    state.prep = null;
+    const ok = !!p.ok;
+    // Wait a moment for Deepgram's last lines to arrive (they are still being stored).
+    const d = dubT.key === p.key ? dubT.data : null;
+    if (d) { d.complete = ok && d.cues.length > 5; saveDub(true); }
+    const v = video();
+    if (v) { v.playbackRate = 1; pauseV(v); }
+    if (location.pathname === p.path) { if (SITE === 'netflix') toMain('seek', { time: p.from }); else if (v) v.currentTime = p.from; }
+    hidePrepCover();
+    if (d && d.complete) setBadge('Captions from the German audio are ready: press play ✓', 6000);
+    else setBadge(ok ? 'Preparing found no German speech' : 'Preparing stopped. Lines heard so far are kept.', 6000);
+  }
+
+  function showPrepCover() {
+    if (!ensureOverlay()) return;
+    hidePrepCover();
+    const bar = el('div', 'dc-prep-bar', el('i'));
+    const cancel = el('button', 'dc-prep-cancel', 'Cancel');
+    cancel.addEventListener('click', () => finishPrep(false));
+    prepCover = el('div', 'dc-prep', el('div', 'dc-prep-card', [
+      el('div', 'dc-prep-t', 'Preparing captions from the German audio'),
+      el('div', 'dc-prep-s', 'The episode plays silently at ' + PREP_RATE + '× speed while every line is written down. You can switch tabs, but keep this one open.'),
+      bar, el('div', 'dc-prep-n', 'Starting…'), cancel,
+    ]));
+    root.append(prepCover);
+  }
+  function updatePrepCover(frac, secsLeft) {
+    if (!prepCover) return;
+    prepCover.querySelector('.dc-prep-bar i').style.width = (frac * 100).toFixed(1) + '%';
+    const lines = (dubT.data && dubT.data.cues.length) || 0;
+    prepCover.querySelector('.dc-prep-n').textContent = Math.round(frac * 100) + '% · about ' +
+      Math.max(1, Math.ceil(secsLeft / 60)) + ' min left · ' + lines + ' lines so far';
+  }
+  function hidePrepCover() { if (prepCover) prepCover.remove(); prepCover = null; }
 
   // ---------- Study tools: line navigation, replay, slow speed, transcript, pronunciation ----------
   function lastCueIndex(t) {
@@ -932,9 +1158,9 @@
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg.type === 'status') {
       reply({ videoId: state.videoId, title: state.title, status: state.status, message: state.message,
-        isAuto: state.isAuto, cueCount: state.cues.length, englishSource: state.englishSource, live: state.live.on, dub: state.dub && !state.live.on ? state.dub.original || 'original' : null });
+        isAuto: state.isAuto, cueCount: state.cues.length, englishSource: state.englishSource, live: state.live.on, prep: !!state.prep, dub: state.dub && !state.live.on && !dubReady() ? state.dub.original || 'original' : null, dubReady: dubReady() });
     } else if (msg.type === 'asr') onAsr(msg);
-    else if (msg.type === 'live') setLive(msg.on);
+    else if (msg.type === 'live') setLive(msg.on, msg.mode);
     else if (msg.type === 'live-error') { setLive(false); setBadge('Live listening: ' + msg.message, 7000); }
     else if (msg.type === 'reload') window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
   });

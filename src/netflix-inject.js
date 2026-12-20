@@ -129,8 +129,8 @@
       // Normal German subtitles on a German dub: they are translated from the original language
       // and won't match the German voices. Tell the overlay so it can say so.
       const dub = audio.dub && deKey === 'de' ? { original: audio.original } : null;
-      post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: true, site: 'netflix' });
-      post({ type: 'netflix-ttml', videoId: 'nf:' + id, text: e[deKey], enText: e.en || null, dubMismatch: dub, cc: deKey === 'decc' });
+      post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: true, site: 'netflix', audioLang: audioInfo(player() || {}).lang });
+      post({ type: 'netflix-ttml', videoId: 'nf:' + id, text: e[deKey], enText: e.en || null, dubMismatch: dub, cc: deKey === 'decc', audioLang: audio.lang, dub: audio.dub });
       return;
     }
     if (tried !== key) requestTracks(id, key, wantCC);
@@ -150,11 +150,11 @@
     const deKey = wantCC ? 'decc' : 'de';
     if (!de) {
       tried = key;
-      if (announced !== key) { announced = key; post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: false, site: 'netflix' }); }
+      if (announced !== key) { announced = key; post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: false, site: 'netflix', audioLang: audioInfo(player() || {}).lang }); }
       return;
     }
     busy = id;
-    post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: true, site: 'netflix' });
+    post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: true, site: 'netflix', audioLang: audioInfo(player() || {}).lang });
     const before = p.getTimedTextTrack();
     const e = entry(id);
     for (const [k, track] of [[deKey, de], ['en', pickTrack(list, 'en', false) || pickTrack(list, 'en')]]) {
