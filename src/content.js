@@ -9,7 +9,8 @@
   // Caption look and comfort (see "Smoother captions" below).
   Object.assign(DEFAULTS, { capPos: 0, capBg: 'dark', hoverPeek: true, steadyLive: true });
   let settings = { ...DEFAULTS };
-  const SITE = /(^|\.)netflix\.com$/.test(location.hostname) ? 'netflix' : 'youtube';
+  // YouTube and Netflix have their own page scripts; every other site uses the universal one.
+  const SITE = /(^|\.)netflix\.com$/.test(location.hostname) ? 'netflix' : /(^|\.)youtube\.com$/.test(location.hostname) ? 'youtube' : 'generic';
 
   const state = {
     videoId: null,
@@ -55,6 +56,8 @@
     const player = playerEl();
     if (!player) return false;
     if (root && root.isConnected && root.parentElement === player) return true;
+    // The player box changed (fullscreen, or a site rebuilt its player): move the overlay along.
+    if (root) { player.appendChild(root); return true; }
     root = document.createElement('div');
     root.className = 'dc-root dc-site-' + SITE + (state.ad ? ' dc-ad' : '');
     badge = el('div', 'dc-badge');
@@ -243,10 +246,12 @@
   // ---------- Sync loop ----------
   function playerEl() {
     if (SITE === 'youtube') return document.getElementById('movie_player');
+    if (SITE === 'generic') return gPlayer();
     const v = document.querySelector('.watch-video video, video');
     return document.querySelector('.watch-video--player-view') || document.querySelector('[data-uia="player"]') || (v && v.parentElement);
   }
   function video() {
+    if (SITE === 'generic') return gVideo();
     return SITE === 'youtube' ? document.querySelector('#movie_player video') : document.querySelector('.watch-video video, video');
   }
   // The episode's own time. On Netflix with ads the <video> clock can include ad breaks, so the
@@ -323,7 +328,7 @@
     // 'YouTube English' only exists on YouTube; elsewhere always translate.
     if (settings.translator === 'youtube' && msg.en) return;
     // Netflix's own English subtitles are human translations: keep them unless DeepL is set up.
-    if (msg.enSource === 'netflix' && ytEn.some(Boolean) && !(await send({ type: 'has-deepl' }) || {}).yes) return;
+    if ((msg.enSource === 'netflix' || msg.enSource === 'site') && ytEn.some(Boolean) && !(await send({ type: 'has-deepl' }) || {}).yes) return;
     const videoId = msg.videoId;
     // Translate each speaker's part on its own so German and English turns line up.
     cues.forEach((c) => { c.parts = DC.splitSpeakers(c.text); });
@@ -1476,6 +1481,263 @@
     const stamp = await send({ type: 'dev-check' });
     if (stamp) document.documentElement.dataset.dcBuild = stamp; // which build this tab runs, for testing
   }, 4000);
+
+  // ---------- Any video site (Disney+, Prime Video, Hulu, Crunchyroll, Max, ARD, ZDF, ...) ----------
+  // On sites without their own script, src/universal-inject.js passes along every subtitle file the
+  // player downloads or lists (HLS/DASH playlists, playback JSON), and <video> text tracks are read
+  // here. The longest real German track becomes the captions; a track in the translation language
+  // (English or Arabic) is used as a human translation. No German anywhere: Live listen.
+  const G = { active: false, v: null, vAt: 0, host: null, tracks: new Map(), session: 0, sessionAt: 0, candidates: [], chosen: null,
+    sentAt: 0, sentCount: 0, noGermanShown: false, playedAt: 0, base: '', ttSeen: new WeakSet() };
+
+  function gBase() { return 'g:' + location.host + location.pathname.replace(/\/$/, '') + (/[?&](v|id|video|episode|vid)=/.test(location.search) ? location.search : ''); }
+
+  // The biggest visible video in this frame (looks inside open shadow roots too).
+  function gFindVideo() {
+    const list = [...document.querySelectorAll('video')];
+    if (!list.length) document.querySelectorAll('*').forEach((n) => { if (n.shadowRoot) list.push(...n.shadowRoot.querySelectorAll('video')); });
+    let best = null, area = 0;
+    for (const v of list) {
+      const r = v.getBoundingClientRect();
+      const a = r.width * r.height;
+      if (r.width >= 200 && r.height >= 110 && a > area) { best = v; area = a; }
+    }
+    return best;
+  }
+  function gVideo() {
+    if (G.v && G.v.isConnected && Date.now() - G.vAt < 1000) return G.v;
+    G.vAt = Date.now();
+    const v = gFindVideo();
+    if (v) G.v = v;
+    else if (G.v && !G.v.isConnected) G.v = null;
+    return G.v;
+  }
+  // Where the overlay lives: the player box around the video (the outermost element that is
+  // still the size of the video), or the fullscreen element when that is deeper.
+  function gPlayer() {
+    const v = gVideo();
+    if (!v) return null;
+    const vr = v.getBoundingClientRect();
+    let host = v.parentElement;
+    if (!host) return null;
+    for (let n = host.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      const r = n.getBoundingClientRect();
+      if (Math.abs(r.width - vr.width) > 6 || Math.abs(r.height - vr.height) > 6) break;
+      host = n;
+    }
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fs && fs !== v && fs.contains(v) && !fs.contains(host)) host = fs;
+    if (host instanceof ShadowRoot || !(host instanceof Element)) return null;
+    if (host !== G.host) {
+      G.host = host;
+      if (host !== fs && getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    }
+    return host;
+  }
+  document.addEventListener('fullscreenchange', () => { if (SITE === 'generic' && root) { G.host = null; ensureOverlay(); } });
+
+  // ----- Parsing subtitle files into the shared {events} shape -----
+  function gParse(text) {
+    const head = text.slice(0, 600);
+    if (/<tt[\s>:]/.test(text.slice(0, 3000))) return dfxpToEvents(text);
+    if (/^\uFEFF?\s*\[Script Info\]/i.test(head) || /\n\[Events\]/i.test(text)) return gAss(text);
+    // SRT is VTT with commas in the times.
+    return DC.vttToEvents(text.replace(/(\d\d:\d\d:\d\d),(\d{3})/g, '$1.$2').replace(/(^|\n)(\d\d?:\d\d)[.,](\d{3}) -->/g, '$1$2.$3 -->'));
+  }
+  // ASS/SSA (Crunchyroll): dialogue lines only; positioned lines and sign/song styles are on-screen text.
+  function gAss(text) {
+    const events = [];
+    let fmt = null;
+    const t = (s) => { const p = s.trim().split(':').map(Number); return p[0] * 3600 + p[1] * 60 + p[2]; };
+    for (const line of text.replace(/\r/g, '').split('\n')) {
+      if (/^Format:/i.test(line) && fmt === null && /Text\s*$/.test(line)) { fmt = line.slice(7).split(',').map((s) => s.trim().toLowerCase()); continue; }
+      if (!/^Dialogue:/i.test(line)) continue;
+      const f = fmt || ['layer', 'start', 'end', 'style', 'name', 'marginl', 'marginr', 'marginv', 'effect', 'text'];
+      const parts = line.slice(9).split(',');
+      const row = {};
+      f.forEach((k, i) => { row[k] = i === f.length - 1 ? parts.slice(i).join(',') : (parts[i] || '').trim(); });
+      const raw = row.text || '';
+      if (/\\(pos|move|org|clip|p[1-9])\b/.test(raw) || /sign|song|title|karaoke|kfx|^op|^ed|insert|note/i.test(row.style || '')) continue;
+      const body = raw.replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+      const s = t(row.start || '0:0:0'), e = t(row.end || '0:0:0');
+      if (body && e > s) events.push({ tStartMs: Math.round(s * 1000), dDurationMs: Math.round((e - s) * 1000), segs: [{ utf8: body }] });
+    }
+    return { events };
+  }
+  // Pieces of a track overlap (a line crossing two HLS segments comes twice); keep one of each,
+  // in time order. Broadcast subtitles (ARD/ZDF EBU-TT) can start at 10:00:00: move them to 0.
+  function gTidy(events) {
+    const seen = new Set();
+    const out = [];
+    for (const e of events.sort((a, b) => a.tStartMs - b.tStartMs)) {
+      const text = e.segs.map((s) => s.utf8).join('').replace(/\[[^\]]*\]|\([^)]*\)/g, '').replace(/^[-–]\s*$/gm, '').trim();
+      if (!text) continue;
+      const k = Math.round(e.tStartMs / 200) + '|' + text;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ tStartMs: e.tStartMs, dDurationMs: e.dDurationMs, segs: [{ utf8: text }] });
+    }
+    const v = gVideo();
+    const dur = v && isFinite(v.duration) ? v.duration : 0;
+    if (out.length && out[0].tStartMs >= 9 * 3600e3 && (!dur || dur * 1000 < out[0].tStartMs)) {
+      const shift = Math.floor(out[0].tStartMs / 3600e3) * 3600e3;
+      out.forEach((e) => { e.tStartMs -= shift; });
+    }
+    return out;
+  }
+
+  // ----- Which language is a track really in? -----
+  const G_DE = new Set('der das und ist nicht ich du sie wir ihr es ein eine einen dem den des zu mit auf für von sich auch ja nein noch schon aber wenn dann mir mich dich dir hier wie doch mal nur kann wird sind bin hast habe hat war oder als bei nach aus warum jetzt gut wer wieder sehr kein keine nichts danke bitte euch uns meine mein deine dein sein ihre immer heute los weiß'.split(' '));
+  const G_EN = new Set('the and is you to of that it what we he she they this not have are for on with do don\'t can just know my your me be at all no yes there here right okay oh how why who about out up get go come going like will would one'.split(' '));
+  function gDetect(events) {
+    let de = 0, en = 0, n = 0, ar = 0, chars = 0;
+    for (const e of events.slice(0, 400)) {
+      const t = e.segs[0].utf8;
+      ar += (t.match(/[\u0600-\u06FF]/g) || []).length; chars += t.length;
+      for (const w of t.toLowerCase().split(/[^a-zäöüß']+/)) { if (!w) continue; n++; if (G_DE.has(w)) de++; if (G_EN.has(w)) en++; }
+    }
+    if (chars && ar / chars > 0.3) return 'ar';
+    if (n < 15) return '';
+    if (de / n > 0.1 && de > en * 1.4) return 'de';
+    if (en / n > 0.1 && en > de * 1.4) return 'en';
+    return 'other';
+  }
+
+  function gAddTrack(key, events, meta) {
+    events = gTidy(events);
+    if (!events.length) return;
+    const prev = G.tracks.get(key);
+    if (prev && prev.events.length === events.length) return;
+    const lang = gDetect(events) || meta.lang || '';
+    G.tracks.set(key, { key, events, lang, metaLang: meta.lang || '', label: meta.label || '', forced: !!meta.forced, cc: !!meta.cc,
+      session: meta.session != null ? meta.session : G.session, page: meta.page || (location.pathname + location.search), at: Date.now(), kind: meta.kind || '' });
+    gSchedule();
+  }
+
+  // Text tracks on the <video> itself (players built on <track> or hls.js/shaka native rendering).
+  function gReadTextTracks() {
+    const v = gVideo();
+    if (!v) return;
+    const tt = v.textTracks;
+    for (let i = 0; i < tt.length; i++) {
+      const t = tt[i];
+      if (t.kind !== 'subtitles' && t.kind !== 'captions') continue;
+      const lab = (t.language || '') + ' ' + (t.label || '');
+      const lang = /deutsch|german|(^|[^a-z])(de|deu|ger)([-_][a-z]{2,4})?($|[^a-z])/i.test(lab) ? 'de'
+        : new RegExp('(^|[^a-z])' + settings.targetLang + '([-_][a-z]{2,4})?($|[^a-z])|' + (settings.targetLang === 'ar' ? 'arab' : 'english'), 'i').test(lab) ? settings.targetLang : '';
+      // A disabled track has no cues; 'hidden' loads them without drawing anything.
+      if (t.mode === 'disabled' && (lang || tt.length <= 2) && !G.ttSeen.has(t)) { G.ttSeen.add(t); try { t.mode = 'hidden'; } catch (_) { /* ignore */ } }
+      if (!t.cues || !t.cues.length) {
+        const el = [...v.querySelectorAll('track')].find((x) => x.track === t);
+        if (el && el.src && el.readyState === 3) toMain('generic-fetch', { url: el.src, lang, label: t.label });
+        continue;
+      }
+      const events = [];
+      for (const c of t.cues) {
+        const text = c.text != null ? c.text.replace(/<[^>]+>/g, '') : '';
+        if (text && c.endTime > c.startTime) events.push({ tStartMs: Math.round(c.startTime * 1000), dDurationMs: Math.round((c.endTime - c.startTime) * 1000), segs: [{ utf8: DC.decodeEntities(text) }] });
+      }
+      gAddTrack('tt:' + i + ':' + lab, events, { lang, label: t.label || t.language, kind: 'texttrack' });
+    }
+  }
+
+  // ----- Choosing tracks and showing them -----
+  let gT = null;
+  function gSchedule() { clearTimeout(gT); gT = setTimeout(gChoose, 300); }
+  function gScore(t) { return t.events.length * (t.forced ? 0.1 : 1) * (t.cc ? 1.1 : 1) * (t.events.length < 25 ? 0.3 : 1); }
+  function gHash(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+
+  function gChoose() {
+    if (!G.active) return;
+    const pageNow = location.pathname + location.search;
+    // Tracks for what's playing now: the newest playlist/playback data, or this page.
+    const all = [...G.tracks.values()].filter((t) => t.session === G.session || (t.kind === 'texttrack' && t.page === pageNow) || (!G.session && t.page === pageNow));
+    const isDe = (t) => t.lang === 'de' || (!t.lang && t.metaLang === 'de');
+    const de = all.filter(isDe).sort((a, b) => gScore(b) - gScore(a))[0];
+    if (!de) { gNoGerman(all); return; }
+    const tl = settings.targetLang;
+    const tr = all.filter((t) => !t.forced && (t.lang === tl || (!t.lang && t.metaLang === tl) || (t.lang === 'other' && t.metaLang === tl))).sort((a, b) => b.events.length - a.events.length)[0];
+    const id = G.base + '#' + gHash(de.events.slice(0, 5).map((e) => e.segs[0].utf8).join('|'));
+    const changed = !G.chosen || G.chosen.de !== de.key || state.videoId !== id;
+    // A track that is still arriving piece by piece: update now and then, not on every piece.
+    const grown = G.chosen && de.events.length > G.sentCount * 1.15 && Date.now() - G.sentAt > 15000;
+    const enChanged = G.chosen && (tr ? tr.key + tr.events.length : '') !== G.chosen.en;
+    if (!changed && !grown && !enChanged) return;
+    if (state.live.on) return;
+    G.chosen = { de: de.key, en: tr ? tr.key + tr.events.length : '' };
+    G.sentAt = Date.now(); G.sentCount = de.events.length;
+    if (state.videoId !== id) resetForVideo(id);
+    state.title = document.title;
+    state.subs = { videoId: id, de: { events: de.events }, en: tr ? { events: tr.events } : null, cc: de.cc, lang: tl, generic: true };
+    G.noGermanShown = false;
+    loadDub().then(() => {
+      if (state.videoId !== id) return;
+      const d = dubT.key === dubKey() ? dubT.data : null;
+      if (d && d.cues.length) { useCaptions(); return; }
+      onCaptions({ videoId: id, isAuto: false, de: state.subs.de, en: state.subs.en, enSource: tr ? 'site' : '', lang: tl,
+        quiet: !changed, cacheTag: ':g' + de.events.length });
+    });
+  }
+
+  // Nothing German: say so once the video has really been playing, and point to Live listen.
+  function gNoGerman(all) {
+    if (state.live.on || G.chosen && state.status === 'ready') return;
+    const v = gVideo();
+    if (!v || !G.playedAt || Date.now() - G.playedAt < 6000) return;
+    if (state.videoId !== G.base) resetForVideo(G.base);
+    state.title = document.title;
+    loadDub().then(() => {
+      const d = dubT.key === dubKey() ? dubT.data : null;
+      if (d && d.cues.length) { state.subs = null; useCaptions(); return; }
+      if (G.noGermanShown) return;
+      G.noGermanShown = true;
+      const others = [...new Set(all.concat(G.candidates).map((t) => t.label || t.lang || t.metaLang).filter(Boolean))].slice(0, 4);
+      state.status = 'no-german';
+      state.message = 'No German subtitles on this video. Press ' + LIVE_KEY + ' for Live listen.';
+      ensureOverlay();
+      show('', '');
+      applySettings();
+      setBadge('No German subtitles found here' + (others.length ? ' (only ' + others.join(', ') + ')' : '') + '. Press ' + LIVE_KEY + ' to caption the German audio (Live listen).', 9000);
+    });
+  }
+
+  function gTick() {
+    const v = gVideo();
+    if (!v) return;
+    if (!G.active) {
+      G.active = true;
+      G.base = gBase();
+      state.videoId = G.base;
+      toMain('generic-hello');
+      postConfig();
+      ensureOverlay();
+    }
+    if (!v.paused && !v.muted) G.playedAt = G.playedAt || Date.now();
+    // A different page in a single-page site: start over.
+    const base = gBase();
+    if (base !== G.base) { G.base = base; G.chosen = null; G.playedAt = 0; G.noGermanShown = false; resetForVideo(base); state.status = 'idle'; applySettings(); }
+    gReadTextTracks();
+    if (!G.chosen || state.status !== 'ready') gChoose();
+    if (root && root.parentElement !== gPlayer()) ensureOverlay();
+  }
+
+  if (SITE === 'generic') {
+    window.addEventListener('message', (ev) => {
+      if (ev.source !== window || !ev.data || ev.data.source !== FROM_MAIN) return;
+      const m = ev.data;
+      if (m.type === 'sub-session') {
+        if (m.session > G.session) { G.session = m.session; G.sessionAt = Date.now(); G.candidates = []; gSchedule(); }
+      } else if (m.type === 'sub-candidates') {
+        if (m.session === G.session) G.candidates = m.list || [];
+      } else if (m.type === 'sub-file') {
+        let events;
+        try { events = gParse(m.text).events; } catch (_) { return; }
+        gAddTrack(m.key, events, { ...m.meta, session: m.session, page: m.page });
+      }
+    });
+    setInterval(gTick, 1000);
+    gTick();
+  }
 
   // ---------- Messaging ----------
   function send(msg) {
