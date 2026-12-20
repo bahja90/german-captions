@@ -131,6 +131,10 @@
         tip = state.subs && state.subs.cc ? 'German captions written from the German audio' : 'German subtitles for German audio';
       }
     }
+    if (SITE === 'generic') {
+      if (state.live.on) { text = '🎤 Live'; kind = 'live'; tip = 'Captions from the German audio, about half a second behind'; }
+      else if (state.status === 'ready') { text = 'Site subtitles'; kind = 'ok'; tip = 'German subtitles from this site. If they don’t match the voices, press ' + LIVE_KEY + ' for Live listen.'; }
+    }
     m.textContent = text;
     m.className = 'dc-match' + (kind ? ' dc-match-' + kind : '');
     m.title = tip;
@@ -1264,7 +1268,7 @@
     }
     const show = String(msg.show || '').trim();
     if (!show) return;
-    const key = (SITE === 'netflix' ? 'nf:' : 'yt:') + show.toLowerCase();
+    const key = (SITE === 'netflix' ? 'nf:' : SITE === 'generic' ? location.host + ':' : 'yt:') + show.toLowerCase();
     if (key === state.showKey) return;
     state.showName = show;
     applyShow(key);
@@ -1301,6 +1305,7 @@
   function lineUrl(t) {
     const s = Math.max(0, Math.floor(t - 1));
     if (SITE === 'netflix') return 'https://www.netflix.com/watch/' + String(state.videoId || '').replace(/^nf:/, '') + '?t=' + s;
+    if (SITE === 'generic') { try { const u = new URL(location.href); u.searchParams.set('t', s); return u.href; } catch (_) { return location.href; } }
     return 'https://www.youtube.com/watch?v=' + state.videoId + '&t=' + s + 's';
   }
   async function saveLine() {
@@ -1748,6 +1753,8 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    // Other sites: only the frame showing the video answers (pages can have several frames).
+    if (SITE === 'generic' && !G.active) return;
     if (msg.type === 'status') {
       reply({ videoId: state.videoId, title: state.title, status: state.status, message: state.message,
         isAuto: state.isAuto, cueCount: state.cues.length, englishSource: state.englishSource, live: state.live.on, dub: state.dub && !state.live.on && !dubReady() ? state.dub.original || 'original' : null, dubReady: dubReady() });

@@ -60,16 +60,22 @@ async function init() {
   liveOn = !!(live && live.liveTabId === tab.id);
   renderLive();
 
-  if (!tab.url || !/^https:\/\/www\.(youtube|netflix)\.com\//.test(tab.url)) {
-    setStatus('idle', 'Open a YouTube or Netflix video with German subtitles.');
+  const known = /^https:\/\/www\.(youtube|netflix)\.com\//.test(tab.url || '');
+  if (!tab.url || !/^https?:\/\//.test(tab.url)) {
+    setStatus('idle', 'Open a video on any site (YouTube, Netflix, Disney+, Prime Video, Crunchyroll…).');
     return;
   }
   chrome.tabs.sendMessage(tab.id, { type: 'status' }, (st) => {
-    if (chrome.runtime.lastError || !st) { setStatus('error', 'Reload this tab to start dual captions.'); return; }
+    if (chrome.runtime.lastError || !st) {
+      // Other sites load the captions once a video plays; until then nothing answers here.
+      if (!known) setStatus('idle', 'Start the video. Captions appear by themselves when it has German subtitles; if not, use Live listen.');
+      else setStatus('error', 'Reload this tab to start dual captions.');
+      return;
+    }
     const map = {
       idle: 'Open a video to start.',
       loading: 'Loading German captions…',
-      ready: `German ${st.isAuto ? 'auto-captions' : 'subtitles'} ready · ${st.cueCount} lines · ${trName} by ${st.englishSource === 'deepl' ? 'DeepL' : st.englishSource === 'google' ? 'Google Translate' : st.englishSource === 'youtube' ? 'YouTube' : st.englishSource === 'netflix' ? 'Netflix' : st.englishSource === 'gemini' ? 'Google AI' : '…'}`,
+      ready: `German ${st.isAuto ? 'auto-captions' : 'subtitles'} ready · ${st.cueCount} lines · ${trName} by ${st.englishSource === 'deepl' ? 'DeepL' : st.englishSource === 'google' ? 'Google Translate' : st.englishSource === 'youtube' ? 'YouTube' : st.englishSource === 'netflix' ? 'Netflix' : st.englishSource === 'site' ? 'the site' : st.englishSource === 'gemini' ? 'Google AI' : '…'}`,
       'no-german': 'No German subtitles here. Try Live listen.',
       error: 'Problem: ' + st.message,
       live: 'Live listening is on.',

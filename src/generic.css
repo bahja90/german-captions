@@ -1,0 +1,15 @@
+/* ===== Dual Captions on other video sites ===== */
+/* While German captions are showing, hide the site's own subtitles so they don't overlap. */
+html.dc-active video::cue { color: transparent !important; background: transparent !important; text-shadow: none !important; }
+html.dc-active video::-webkit-media-text-track-container { visibility: hidden !important; }
+html.dc-active .dss-subtitle-renderer-wrapper,          /* Disney+ */
+html.dc-active .dss-hls-subtitle-overlay,
+html.dc-active .atvwebplayersdk-captions-overlay,       /* Prime Video */
+html.dc-active .ClosedCaption, html.dc-active .closed-caption-container, /* Hulu */
+html.dc-active [data-testid="CueBoxContainer"],          /* Max */
+html.dc-active .vjs-text-track-display,                  /* video.js players */
+html.dc-active .jw-captions, html.dc-active .shaka-text-container,
+html.dc-active .plyr__captions, html.dc-active .vp-captions, /* Plyr, Vimeo */
+html.dc-active .ardplayer-untertitel, html.dc-active .zdfplayer-subtitles { visibility: hidden !important; }
+/* Players vary in size; keep the caption card clear of typical control bars. */
+.dc-site-generic .dc-box { bottom: 11%; }

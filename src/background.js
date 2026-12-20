@@ -493,6 +493,13 @@ chrome.runtime.onInstalled.addListener(async () => {
   await chrome.storage.local.remove('devReloadTabs');
   const tabs = await chrome.tabs.query({ url: ['https://www.youtube.com/watch*', 'https://www.netflix.com/watch/*'] });
   for (const t of tabs) chrome.tabs.reload(t.id).catch(() => {});
+  // Video tabs on other sites where the overlay was loaded.
+  const { devTabs = [] } = await chrome.storage.local.get('devTabs');
+  await chrome.storage.local.remove('devTabs');
+  for (const d of devTabs) {
+    // Only if the tab still shows the same site.
+    chrome.tabs.get(d.id).then((t) => { if (t && t.url && new URL(t.url).host === d.host) chrome.tabs.reload(d.id); }).catch(() => {});
+  }
 });
 chrome.alarms && chrome.alarms.create('dev-check', { periodInMinutes: 0.5 });
 chrome.alarms && chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'dev-check') devCheck(); });
@@ -502,6 +509,21 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.target === 'offscreen') return false;
   (async () => {
     switch (msg.type) {
+      case 'generic-inject': {
+        // src/boot.js saw a real video on a site without its own script: load the overlay in that frame.
+        if (!sender.tab || sender.tab.id == null) return false;
+        const target = { tabId: sender.tab.id, frameIds: [sender.frameId || 0] };
+        try {
+          await chrome.scripting.insertCSS({ target, files: ['src/overlay.css', 'src/generic.css'] });
+          await chrome.scripting.executeScript({ target, files: ['src/captions.js', 'src/freq-de.js', 'src/content.js'] });
+          const { devTabs = [] } = await chrome.storage.local.get('devTabs');
+          let host = '';
+          try { host = new URL(sender.tab.url).host; } catch (_) { /* ignore */ }
+          const list = devTabs.filter((d) => d.id !== sender.tab.id).concat({ id: sender.tab.id, host }).slice(-20);
+          await chrome.storage.local.set({ devTabs: list });
+          return true;
+        } catch (e) { return false; }
+      }
       case 'dev-check':
         devCheck();
         return (await chrome.storage.session.get('devStamp')).devStamp || null;

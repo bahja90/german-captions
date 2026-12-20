@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Dual Captions: German + English / Arabic",
   "short_name": "Dual Captions",
-  "version": "0.7.1",
-  "description": "Shows German captions with an English or Arabic translation on YouTube and Netflix. Click any German word to see its meaning.",
+  "version": "0.8.0",
+  "description": "German captions with an English or Arabic translation on any video site: YouTube, Netflix, Disney+, Prime Video, Hulu, Crunchyroll and more. Click any German word to see its meaning.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -31,7 +31,8 @@
     "offscreen",
     "activeTab",
     "unlimitedStorage",
-    "alarms"
+    "alarms",
+    "scripting"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
@@ -41,7 +42,8 @@
     "https://en.wiktionary.org/*",
     "https://translate.googleapis.com/*",
     "https://api.anthropic.com/*",
-    "https://generativelanguage.googleapis.com/*"
+    "https://generativelanguage.googleapis.com/*",
+    "<all_urls>"
   ],
   "content_scripts": [
     {
@@ -78,6 +80,37 @@
         "src/overlay.css"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "exclude_matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://www.netflix.com/*"
+      ],
+      "js": [
+        "src/universal-inject.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "exclude_matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://www.netflix.com/*"
+      ],
+      "js": [
+        "src/boot.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ]
 }
