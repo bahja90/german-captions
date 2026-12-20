@@ -214,21 +214,13 @@ html.dc-active .player-timedtext { display: none !important; }
 .dc-notice-x:hover { color: #fff; }
 .dc-panel-open .dc-notice { right: 34%; }
 
-/* ---- "Prepare episode" cover: hides the fast, silent run-through ---- */
-.dc-prep {
-  position: absolute; inset: 0; z-index: 80; pointer-events: auto;
-  display: flex; align-items: center; justify-content: center;
-  background: rgba(8, 8, 10, .96);
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+
+/* ---- "Do the captions match the audio?" label in the study toolbar ---- */
+.dc-match {
+  border: 0; border-radius: 999px; padding: 4px 10px; margin-right: 4px;
+  font: 600 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; white-space: nowrap;
+  background: #ffffff14; color: #ddd; cursor: default;
 }
-.dc-prep-card { width: min(460px, 80%); color: #ddd; text-align: center; }
-.dc-prep-t { font-size: 20px; font-weight: 600; color: #fff; margin-bottom: 8px; }
-.dc-prep-s { font-size: 14px; line-height: 1.5; color: #aaa; margin-bottom: 18px; }
-.dc-prep-bar { height: 6px; border-radius: 3px; background: #ffffff1f; overflow: hidden; }
-.dc-prep-bar i { display: block; height: 100%; width: 0; background: #f2c94c; transition: width .4s linear; }
-.dc-prep-n { font-size: 13px; color: #bbb; margin: 10px 0 18px; font-variant-numeric: tabular-nums; }
-.dc-prep-cancel {
-  border: 1px solid #ffffff33; background: none; color: #ddd; border-radius: 999px;
-  padding: 6px 18px; font: inherit; font-size: 13px; cursor: pointer;
-}
-.dc-prep-cancel:hover { background: #ffffff14; }
+.dc-match-ok { color: #4fd18b; background: #4fd18b1f; }
+.dc-match-warn { color: #f2c94c; background: #f2c94c1f; cursor: pointer; }
+.dc-match-live { color: #ef6b5b; background: #ef6b5b1f; }

@@ -69,5 +69,3 @@ kbd { display: inline-block; min-width: 20px; text-align: center; font: 600 11px
 .lg-learning { background: #f2c94c55; margin-left: 6px; }
 .status.warn .dot { background: var(--warn); }
 .tile.suggest { border-color: var(--warn); background: #f2c94c14; }
-#prep { grid-column: 1 / -1; }
-#prep[hidden] { display: none; }

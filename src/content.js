@@ -23,7 +23,6 @@
   };
 
   // Captions made from the audio (see "Captions made from the audio" below).
-  const PREP_RATE = 2;           // how fast the episode plays while it is being prepared
   const dubT = { key: null, data: null, saveT: null };
   const hist = [];               // recent {w: wall ms, t: video s, p: not playing, r: rate}
   let sampleTimer = null;
@@ -38,7 +37,6 @@
     return n;
   }
 
-  let prepCover = null;
   let root, box, badge, notice, popup, tools, panel, panelList;
 
   function ensureOverlay() {
@@ -95,7 +93,31 @@
   // A note that stays up (until closed) when the German subtitles can't match the voices:
   // on a German dub of e.g. a Japanese show, Netflix's German subtitles are translated from
   // the Japanese script, while the German voice actors read a different script.
+  // Small label in the study toolbar: do these captions match what you hear?
+  function renderMatch() {
+    const m = tools && tools.querySelector('.dc-match');
+    if (!m) return;
+    let text = '', kind = '', tip = '';
+    if (SITE === 'netflix') {
+      if (state.live.on) { text = '🎤 Live'; kind = 'live'; tip = 'Captions from the German audio, about half a second behind'; }
+      else if (state.dub && !dubReady()) {
+        text = 'Dub · subtitles differ'; kind = 'warn';
+        tip = 'Netflix’s German subtitles come from the ' + (state.dub.original || 'original') + ' script, not the German dub. Press ' + LIVE_KEY + ' for Live listen.';
+      } else if (state.status === 'ready' && state.audioLang && !/^de\b/.test(state.audioLang)) {
+        text = 'Audio isn’t German'; kind = 'warn'; tip = 'Switch Netflix’s audio to German to hear what these captions say.';
+      } else if (state.status === 'ready') {
+        text = '✓ Matches the audio'; kind = 'ok';
+        tip = state.subs && state.subs.cc ? 'German captions written from the German audio' : 'German subtitles for German audio';
+      }
+    }
+    m.textContent = text;
+    m.className = 'dc-match' + (kind ? ' dc-match-' + kind : '');
+    m.title = tip;
+    m.style.display = text ? '' : 'none';
+  }
+
   function renderNotice() {
+    renderMatch();
     if (!notice) return;
     const d = state.dub;
     if (!d || d.closed || state.live.on || dubReady() || !settings.enabled) { notice.style.display = 'none'; return; }
@@ -105,17 +127,12 @@
     notice.replaceChildren(
       el('div', 'dc-notice-t', 'These German subtitles won’t match the German voices'),
       el('div', 'dc-notice-b', 'Netflix translated them from ' + from + ', and the German dub uses a different script. ' +
-        'Press ' + PREP_KEY + ' to make captions from the German audio for the whole episode first' + prepMinutes() +
-        ', or ' + LIVE_KEY + ' to caption it live while you watch.'),
+        'Press ' + LIVE_KEY + ' (Live listen) to caption what the voices say as you watch.'),
       close);
     notice.style.display = '';
   }
   const LIVE_KEY = /Mac/i.test(navigator.platform) ? '⌥⇧L' : 'Alt+Shift+L';
-  const PREP_KEY = /Mac/i.test(navigator.platform) ? '⌥⇧P' : 'Alt+Shift+P';
-  function prepMinutes() {
-    const v = video();
-    return v && v.duration ? ' (takes about ' + Math.max(1, Math.round(v.duration / PREP_RATE / 60)) + ' min, silently)' : '';
-  }
+
 
   // ---------- Word status (new / learning / known) and frequency ----------
   // wordStatus: { lowercased word: 'k' (known) | 'l' (learning) }, kept in chrome.storage.local.
@@ -519,7 +536,6 @@
   async function onAsr(msg) {
     if (!state.live.on) return;
     if (msg.isFinal) addDubWords(msg.words || []);
-    if (state.prep) return; // preparing: nothing is shown until the episode is done
     const turns = turnsFromWords(msg.words, DC.cleanText(msg.transcript));
     if (!msg.isFinal) {
       // Keep any English we already have for the same text, then refresh it in the background.
@@ -554,21 +570,19 @@
     liveRender();
   }
 
-  function setLive(on, mode) {
+  function setLive(on) {
     state.live = { on, interim: [], finals: [] };
     clearTimeout(liveTimer);
     ensureOverlay();
     if (on) {
       state.status = 'live'; document.documentElement.classList.add('dc-active'); show('', '');
       startSampling();
-      if (mode === 'prep') startPrep(); else setBadge('Listening for German speech…', 4000);
+      setBadge('Listening for German speech…', 4000);
     } else {
       stopSampling();
-      const prep = state.prep;
-      if (prep) endPrep(prep);
       saveDub(true);
       state.status = state.cues.length ? 'ready' : 'idle'; state.activeIndex = -2; show('', '');
-      if (!prep) setBadge('Live listening stopped', 2500);
+      setBadge('Live listening stopped', 2500);
       applySettings();
       useCaptions();
     }
@@ -577,8 +591,8 @@
 
   // ---------- Captions made from the audio, kept with video times ----------
   // Every finished line that live listening hears is stored with the video time it was spoken
-  // at, per episode and audio language. Played again (or after "Prepare episode"), the lines
-  // then show exactly when they are spoken, like normal subtitles.
+  // at, per episode and audio language. Played again, the lines then show exactly when they
+  // are spoken, like normal subtitles.
 
   function dubKey() { return state.videoId ? 'dub:' + state.videoId + ':' + (state.audioLang || '') : null; }
   function dubReady() { const d = dubT.key === dubKey() && dubT.data; return !!(d && d.complete && d.cues.length); }
@@ -693,80 +707,6 @@
     setBadge(d.complete ? 'Captions from the German audio ✓' : 'Using the lines heard so far, Netflix subtitles elsewhere', 3500);
   }
 
-  // ---------- Prepare episode: play it fast and silently once, so every line is ready ----------
-  function startPrep() {
-    const v = video();
-    if (!v) return;
-    const d = dubData();
-    if (!d) return;
-    d.cues = []; d.ranges = []; d.complete = false;
-    state.prep = { from: v.currentTime, key: dubKey(), path: location.pathname, timer: null, started: Date.now(), finishing: false };
-    showPrepCover();
-    if (SITE === 'netflix') toMain('seek', { time: 0 }); else v.currentTime = 0;
-    setTimeout(() => { const vv = video(); if (vv) vv.playbackRate = PREP_RATE; playV(vv); }, 700);
-    state.prep.timer = setInterval(prepTick, 500);
-  }
-
-  function prepTick() {
-    const p = state.prep;
-    if (!p || p.finishing) return;
-    const v = video();
-    if (location.pathname !== p.path) { finishPrep(true); return; } // Netflix jumped to the next episode
-    if (!v) return;
-    if (v.playbackRate !== PREP_RATE) v.playbackRate = PREP_RATE;
-    if (v.paused && Date.now() - p.started > 2000) playV(v);
-    const dur = v.duration || 0;
-    const frac = dur ? Math.min(1, v.currentTime / dur) : 0;
-    updatePrepCover(frac, dur ? (dur - v.currentTime) / PREP_RATE : 0);
-    if (v.ended || (dur && v.currentTime >= dur - 1.5)) finishPrep(true);
-  }
-
-  function finishPrep(ok) {
-    const p = state.prep;
-    if (!p || p.finishing) return;
-    p.finishing = true;
-    p.ok = ok;
-    send({ type: 'live-stop' }); // the answer comes back as setLive(false) -> endPrep
-    setTimeout(() => { if (state.prep === p) setLive(false); }, 3000);
-  }
-
-  function endPrep(p) {
-    clearInterval(p.timer);
-    state.prep = null;
-    const ok = !!p.ok;
-    // Wait a moment for Deepgram's last lines to arrive (they are still being stored).
-    const d = dubT.key === p.key ? dubT.data : null;
-    if (d) { d.complete = ok && d.cues.length > 5; saveDub(true); }
-    const v = video();
-    if (v) { v.playbackRate = 1; pauseV(v); }
-    if (location.pathname === p.path) { if (SITE === 'netflix') toMain('seek', { time: p.from }); else if (v) v.currentTime = p.from; }
-    hidePrepCover();
-    if (d && d.complete) setBadge('Captions from the German audio are ready: press play ✓', 6000);
-    else setBadge(ok ? 'Preparing found no German speech' : 'Preparing stopped. Lines heard so far are kept.', 6000);
-  }
-
-  function showPrepCover() {
-    if (!ensureOverlay()) return;
-    hidePrepCover();
-    const bar = el('div', 'dc-prep-bar', el('i'));
-    const cancel = el('button', 'dc-prep-cancel', 'Cancel');
-    cancel.addEventListener('click', () => finishPrep(false));
-    prepCover = el('div', 'dc-prep', el('div', 'dc-prep-card', [
-      el('div', 'dc-prep-t', 'Preparing captions from the German audio'),
-      el('div', 'dc-prep-s', 'The episode plays silently at ' + PREP_RATE + '× speed while every line is written down. You can switch tabs, but keep this one open.'),
-      bar, el('div', 'dc-prep-n', 'Starting…'), cancel,
-    ]));
-    root.append(prepCover);
-  }
-  function updatePrepCover(frac, secsLeft) {
-    if (!prepCover) return;
-    prepCover.querySelector('.dc-prep-bar i').style.width = (frac * 100).toFixed(1) + '%';
-    const lines = (dubT.data && dubT.data.cues.length) || 0;
-    prepCover.querySelector('.dc-prep-n').textContent = Math.round(frac * 100) + '% · about ' +
-      Math.max(1, Math.ceil(secsLeft / 60)) + ' min left · ' + lines + ' lines so far';
-  }
-  function hidePrepCover() { if (prepCover) prepCover.remove(); prepCover = null; }
-
   // ---------- Study tools: line navigation, replay, slow speed, transcript, pronunciation ----------
   function lastCueIndex(t) {
     const cues = state.cues;
@@ -844,7 +784,11 @@
       b.addEventListener('click', (e) => { e.stopPropagation(); fn(); b.blur(); });
       return b;
     };
+    const match = el('button', 'dc-match');
+    match.style.display = 'none';
+    match.addEventListener('click', (e) => { e.stopPropagation(); if (state.dub) { state.dub.closed = false; renderNotice(); } match.blur(); });
     return el('div', 'dc-tools', [
+      match,
       mk('prev', icon('prev'), 'Previous line (A)', () => goLine(-1)),
       mk('repeat', icon('repeat'), 'Repeat this line (S)', repeatLine),
       mk('next', icon('next'), 'Next line (D)', () => goLine(1)),
@@ -1158,9 +1102,9 @@
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg.type === 'status') {
       reply({ videoId: state.videoId, title: state.title, status: state.status, message: state.message,
-        isAuto: state.isAuto, cueCount: state.cues.length, englishSource: state.englishSource, live: state.live.on, prep: !!state.prep, dub: state.dub && !state.live.on && !dubReady() ? state.dub.original || 'original' : null, dubReady: dubReady() });
+        isAuto: state.isAuto, cueCount: state.cues.length, englishSource: state.englishSource, live: state.live.on, dub: state.dub && !state.live.on && !dubReady() ? state.dub.original || 'original' : null, dubReady: dubReady() });
     } else if (msg.type === 'asr') onAsr(msg);
-    else if (msg.type === 'live') setLive(msg.on, msg.mode);
+    else if (msg.type === 'live') setLive(msg.on);
     else if (msg.type === 'live-error') { setLive(false); setBadge('Live listening: ' + msg.message, 7000); }
     else if (msg.type === 'reload') window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
   });

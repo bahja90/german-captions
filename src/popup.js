@@ -43,15 +43,11 @@ async function init() {
     // German dub with subtitles translated from another language: Live listen is the way to
     // get captions that match the voices.
     const mac = /Mac/i.test(navigator.platform);
-    if (/netflix\.com/.test(tab.url) && !liveOn) {
-      $('#prep').hidden = false;
-      $('#prep .tmeta').textContent = 'Captions from the German audio, ready before you watch · ' + (mac ? '⌥⇧P' : 'Alt+Shift+P');
-    }
-    if (st.prep) setStatus('live', 'Preparing this episode…');
-    else if (st.dubReady) setStatus('ready', 'Using captions made from the German audio · ' + st.cueCount + ' lines');
+    if (st.dubReady) setStatus('ready', 'Using captions made from the German audio · ' + st.cueCount + ' lines');
     else if (st.dub && !liveOn) {
-      setStatus('warn', 'These German subtitles are translated from the ' + st.dub + ' original, so they won’t match the German voices. Prepare the episode or use Live listen.');
-      $('#prep').classList.add('suggest');
+      setStatus('warn', 'These German subtitles are translated from the ' + st.dub + ' original, so they won’t match the German voices. Use Live listen below (' + (mac ? '⌥⇧L' : 'Alt+Shift+L') + ').');
+      $('#live').classList.add('suggest');
+      $('#live .tmeta').textContent = 'Captions what the German voices say';
     }
   });
 }
@@ -68,17 +64,6 @@ function renderLive() {
 }
 
 function syncMaster() { $('.master').classList.toggle('off', !$('[data-key=enabled]').checked); }
-
-$('#prep').addEventListener('click', async () => {
-  try {
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-    const r = await send({ type: 'live-start', tabId: tab.id, streamId, mode: 'prep' });
-    if (!r || !r.ok) { setStatus('error', (r && r.error) || 'Could not start preparing.'); return; }
-    window.close();
-  } catch (e) {
-    setStatus('error', 'Could not capture this tab: ' + e.message);
-  }
-});
 
 $('#live').addEventListener('click', async () => {
   if (liveOn) { await send({ type: 'live-stop' }); liveOn = false; renderLive(); return; }

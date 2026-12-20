@@ -9,7 +9,7 @@ function report(type, data) {
   chrome.runtime.sendMessage({ type, ...data }).catch(() => {});
 }
 
-async function start(streamId, key, silent) {
+async function start(streamId, key) {
   await stop();
   stopping = false;
   stream = await navigator.mediaDevices.getUserMedia({
@@ -17,11 +17,8 @@ async function start(streamId, key, silent) {
     video: false,
   });
   // Capturing a tab mutes it; route the audio back to the speakers (normal quality).
-  // When preparing an episode (played fast in the background) keep it silent instead.
-  if (!silent) {
-    playCtx = new AudioContext();
-    playCtx.createMediaStreamSource(stream).connect(playCtx.destination);
-  }
+  playCtx = new AudioContext();
+  playCtx.createMediaStreamSource(stream).connect(playCtx.destination);
 
   // A second 16 kHz context feeds the speech service with raw PCM in 100 ms blocks.
   capCtx = new AudioContext({ sampleRate: 16000 });
@@ -79,6 +76,6 @@ async function stop() {
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.target !== 'offscreen') return;
-  if (msg.type === 'start') start(msg.streamId, msg.key, !!msg.silent).catch((e) => report('asr-error', { message: String(e.message || e) }));
+  if (msg.type === 'start') start(msg.streamId, msg.key).catch((e) => report('asr-error', { message: String(e.message || e) }));
   else if (msg.type === 'stop') stop();
 });
