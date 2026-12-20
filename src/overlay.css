@@ -236,3 +236,41 @@ html.dc-active .player-timedtext { display: none !important; }
 .dc-pen:lang(ar) { font-size: 14.5px; }
 .dc-multi .dc-tl, .dc-x-item .dc-tl, .dc-pop-defs .dc-tl, .dc-pbody .dc-tl { text-align: start; }
 .dc-pop-defs ol:has(> .dc-tl:lang(ar)) { padding-inline-start: 0; list-style-position: inside; }
+
+/* ---- Caption position, background and dragging ---- */
+.dc-root.dc-pos-set .dc-box, .dc-root.dc-pos-set.dc-site-netflix .dc-box, .ytp-autohide .dc-root.dc-pos-set .dc-box { bottom: var(--dc-pos) !important; }
+.dc-box { cursor: grab; }
+.dc-root.dc-dragging .dc-box { cursor: grabbing; transition: none; outline: 2px dashed rgba(242, 201, 76, .7); outline-offset: 2px; }
+.dc-root.dc-dragging .dc-word { pointer-events: none; }
+.dc-root.dc-bg-none .dc-box { -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none !important; }
+.dc-root.dc-bg-none .dc-de, .dc-root.dc-bg-none .dc-en { text-shadow: 0 0 3px #000, 0 0 3px #000, 0 1px 3px #000; }
+
+/* ---- Status light (top left): a dot, with words for a few seconds after a change or on hover ---- */
+.dc-state {
+  position: absolute; top: 12px; left: 12px; display: flex; align-items: center; gap: 7px;
+  height: 24px; padding: 0 8px; border-radius: 999px; pointer-events: auto; cursor: default;
+  background: rgba(15, 15, 17, .55); color: #eee; max-width: 26px; overflow: hidden; box-sizing: border-box;
+  font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif; white-space: nowrap;
+  transition: max-width .25s ease, background .2s; opacity: .85;
+}
+.dc-state.dc-state-open, .dc-state:hover { max-width: 320px; background: rgba(15, 15, 17, .8); opacity: 1; }
+.dc-sdot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: #888; }
+.dc-st-on .dc-sdot { background: #4fd18b; }
+.dc-st-paused .dc-sdot { background: #9a9aa0; }
+.dc-st-load .dc-sdot { background: #f2c94c; animation: dc-pulse 1s infinite ease-in-out; }
+.dc-st-live .dc-sdot { background: #ef4b3b; animation: dc-pulse 1.4s infinite ease-in-out; }
+.dc-st-warn .dc-sdot { background: #ff9a3c; }
+.dc-st-err .dc-sdot { background: #ef4b3b; }
+.dc-site-netflix .dc-state { top: 80px; }
+.dc-root.dc-ad .dc-state { display: none !important; }
+
+/* ---- Quick meaning when hovering a word ---- */
+.dc-peek {
+  position: absolute; z-index: 69; pointer-events: none; max-width: 280px;
+  padding: 5px 10px; border-radius: 8px; background: #1d1d20; color: var(--dc-en);
+  border: 1px solid rgba(255, 255, 255, .1); box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+  font: 15px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center;
+  animation: dc-in .1s ease-out;
+}
+.dc-peek b { font-weight: 600; display: block; }
+.dc-peek-g { display: block; color: #9fc8ff; font-size: 12px; margin-top: 1px; }

@@ -27,6 +27,16 @@ async function init() {
   const { wordStatus = {} } = await chrome.storage.local.get('wordStatus');
   const vals = Object.values(wordStatus);
   $('#knownCount').textContent = `You've marked ${vals.filter((v) => v === 'k').length} words as known and ${vals.filter((v) => v === 'l').length} as learning.`;
+  const { hoverPeek = true, steadyLive = true } = await chrome.storage.sync.get(['hoverPeek', 'steadyLive']);
+  for (const [id, v] of [['hoverPeek', hoverPeek], ['steadyLive', steadyLive]]) {
+    $('#' + id).checked = v;
+    $('#' + id).addEventListener('change', (e) => chrome.storage.sync.set({ [id]: e.target.checked }));
+  }
+  const { showPrefs = {} } = await chrome.storage.local.get('showPrefs');
+  const n = Object.keys(showPrefs).length;
+  $('#showCount').textContent = n ? 'Remembered for ' + n + ' show' + (n === 1 ? '' : 's') + '.' : '';
+  $('#forgetShows').hidden = !n;
+  $('#forgetShows').addEventListener('click', async () => { await chrome.storage.local.remove('showPrefs'); $('#showCount').textContent = 'Forgotten.'; $('#forgetShows').hidden = true; });
   renderWords();
 }
 

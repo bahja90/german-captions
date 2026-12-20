@@ -531,7 +531,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       // From the offscreen document:
       case 'asr-result': {
         if (liveTabId === null) liveTabId = (await chrome.storage.session.get('liveTabId')).liveTabId ?? null;
-        if (liveTabId !== null) chrome.tabs.sendMessage(liveTabId, { type: 'asr', transcript: msg.transcript, isFinal: msg.isFinal, words: msg.words }).catch(() => {});
+        if (liveTabId !== null) chrome.tabs.sendMessage(liveTabId, { type: 'asr', transcript: msg.transcript, isFinal: msg.isFinal, words: msg.words, confidence: msg.confidence }).catch(() => {});
         return null;
       }
       case 'asr-error': {

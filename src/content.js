@@ -6,6 +6,8 @@
   const FROM_CONTENT = 'dual-captions:content';
 
   const DEFAULTS = { targetLang: 'en', enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', autoPause: false, wordColors: true, knownTop: 0 };
+  // Caption look and comfort (see "Smoother captions" below).
+  Object.assign(DEFAULTS, { capPos: 0, capBg: 'dark', hoverPeek: true, steadyLive: true });
   let settings = { ...DEFAULTS };
   const SITE = /(^|\.)netflix\.com$/.test(location.hostname) ? 'netflix' : 'youtube';
 
@@ -37,7 +39,7 @@
     return n;
   }
 
-  let root, box, badge, notice, popup, tools, panel, panelList;
+  let root, box, badge, notice, popup, tools, panel, panelList, stateEl;
 
   // Translations are in English or Arabic (settings.targetLang). Every translated piece of text
   // gets its language and dir="auto", so Arabic reads right to left and English left to right.
@@ -69,13 +71,17 @@
     panel.querySelector('.dc-pclose').addEventListener('click', () => togglePanel(false));
     ['wheel', 'pointerdown'].forEach((t) => panelList.addEventListener(t, () => { state.panelUserAt = Date.now(); }, { passive: true }));
     panelList.addEventListener('pointerdown', onPanelPointer);
-    root.append(badge, notice, box, tools, panel);
+    stateEl = buildStatePill();
+    root.append(badge, notice, box, tools, panel, stateEl);
     renderNotice();
     // Keep clicks on captions from pausing/playing the video underneath.
     ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup'].forEach((t) =>
       root.addEventListener(t, (e) => e.stopPropagation()));
     // Act on pointerdown: while the video plays the line can re-render before a full click completes.
-    box.addEventListener('pointerdown', (e) => { if (e.button === 0) onWordClick(e); });
+    box.addEventListener('pointerdown', (e) => { if (e.button === 0) { if (e.target.closest('.dc-word')) onWordClick(e); else startDrag(e); } });
+    box.addEventListener('dblclick', (e) => { if (!e.target.closest('.dc-word')) resetPosition(); });
+    box.addEventListener('pointerover', onPeekOver);
+    box.addEventListener('pointerout', onPeekOut);
     player.appendChild(root);
     applySettings();
     return true;
@@ -90,6 +96,7 @@
     root.classList.toggle('dc-has-cues', state.cues.length > 0 || state.live.on);
     root.classList.toggle('dc-no-de', !settings.showDe);
     root.classList.toggle('dc-no-en', !settings.showEn);
+    applyLook();
     renderNotice();
   }
 
@@ -205,6 +212,7 @@
   function render(turns, tail) {
     if (!ensureOverlay()) return;
     const wasEmpty = !box.childNodes.length;
+    if (peekEl && box.contains(peekEl.dcSpan)) hidePeek();
     box.textContent = '';
     const multi = turns.length > 1;
     box.classList.toggle('dc-multi', multi);
@@ -240,6 +248,8 @@
   // The episode's own time. On Netflix with ads the <video> clock can include ad breaks, so the
   // page script sends the gap ('clock' message) and captions follow the episode instead.
   function vt(v) { return SITE === 'netflix' ? v.currentTime - (state.clockOffset || 0) : v.currentTime; }
+  // Caption time: the video time moved by the viewer's timing nudge (G / H). shift > 0 shows lines later.
+  function ct(v) { return vt(v) - (state.shift || 0); }
   // Netflix's player crashes if its <video> is driven directly, so go through its own API there.
   function toMain(type, extra) { window.postMessage({ source: FROM_CONTENT, type, ...extra }, location.origin); }
   function pauseV(v) { if (SITE === 'netflix') toMain('pause'); else v.pause(); }
@@ -250,11 +260,11 @@
     if (!settings.enabled || state.live.on || state.status !== 'ready' || state.ad) return;
     const v = video();
     if (!v) return;
-    const i = DC.findCue(state.cues, vt(v));
+    const i = DC.findCue(state.cues, ct(v));
     // Auto-pause: stop shortly before the line ends so it can be replayed or studied.
     if (settings.autoPause && !v.paused && i >= 0) {
       const c = state.cues[i];
-      if (state.apDone !== i && vt(v) >= Math.max(c.start + 0.4, c.end - 0.5)) { state.apDone = i; pauseV(v); }
+      if (state.apDone !== i && ct(v) >= Math.max(c.start + 0.4, c.end - 0.5)) { state.apDone = i; pauseV(v); }
     }
     if (i === state.activeIndex) return;
     if (i !== state.apDone) state.apDone = -1;
@@ -340,7 +350,7 @@
     if (msg.type === 'video') {
       if (msg.videoId !== state.videoId) resetForVideo(msg.videoId);
       state.title = msg.title;
-      if (msg.audioLang != null && msg.audioLang !== state.audioLang) { state.audioLang = msg.audioLang; loadDub(); }
+      if (msg.audioLang != null && msg.audioLang !== state.audioLang) { audioSwitched(state.audioLang, msg.audioLang); state.audioLang = msg.audioLang; loadDub(); }
       if (state.live.on) return;
       if (msg.hasGerman) { state.status = 'loading'; state.message = ''; }
       else {
@@ -351,6 +361,8 @@
         setBadge('No German captions here. Open Dual Captions and press "Live listen".', 6000);
       }
       applySettings();
+    } else if (msg.type === 'meta') {
+      onMeta(msg);
     } else if (msg.type === 'clock') {
       state.clockOffset = Number(msg.offset) || 0;
       state.activeIndex = -2;
@@ -365,7 +377,7 @@
       if (!state.live.on) onCaptions(msg);
     } else if (msg.type === 'netflix-ttml') {
       if (msg.videoId !== state.videoId) resetForVideo(msg.videoId);
-      if (msg.audioLang != null && msg.audioLang !== state.audioLang) state.audioLang = msg.audioLang;
+      if (msg.audioLang != null && msg.audioLang !== state.audioLang) { audioSwitched(state.audioLang, msg.audioLang); state.audioLang = msg.audioLang; }
       state.subs = { videoId: msg.videoId, de: dfxpToEvents(msg.text), en: msg.enText ? dfxpToEvents(msg.enText) : null, cc: msg.cc, lang: msg.lang };
       const closed = state.dub && state.dub.closed;
       state.dub = msg.dubMismatch ? { ...msg.dubMismatch, closed } : null;
@@ -524,8 +536,13 @@
 
   function liveRender() {
     const now = Date.now();
+    // Steady mode: a new turn still waiting for its translation is held back (at most a second)
+    // so German and translation appear together instead of one after the other.
+    const held = (t) => settings.steadyLive && !t.en && t.since && now - t.since < 1000;
+    const interim = state.live.interim.filter((t) => !held(t));
+    if (interim.length < state.live.interim.length) { clearTimeout(liveRender.t); liveRender.t = setTimeout(() => { if (state.live.on) liveRender(); }, 250); }
     const items = state.live.finals.filter((t) => now - t.at < LIVE_KEEP_MS).slice(-3)
-      .concat(state.live.interim);
+      .concat(interim);
     const merged = [];
     for (const t of items) {
       const last = merged[merged.length - 1];
@@ -538,14 +555,15 @@
       shown.forEach((t) => { if (!t.en) t.en = '…'; });
     }
     render(shown, '');
+    steadyWidth(shown.length);
     clearTimeout(liveTimer);
-    liveTimer = setTimeout(() => { if (state.live.on && !state.live.interim.length) { state.live.finals = []; render([], ''); } }, LIVE_KEEP_MS);
+    liveTimer = setTimeout(() => { if (state.live.on && !state.live.interim.length) { state.live.finals = []; render([], ''); steadyWidth(0); } }, LIVE_KEEP_MS);
   }
 
   let interimBusy = false, interimLast = 0;
   async function translateInterim() {
     const now = Date.now();
-    if (interimBusy || now - interimLast < 300) return;
+    if (interimBusy || now - interimLast < (settings.steadyLive ? 900 : 300)) return;
     interimBusy = true; interimLast = now;
     const snap = state.live.interim.map((t) => t.text);
     try {
@@ -561,12 +579,14 @@
 
   async function onAsr(msg) {
     if (!state.live.on || state.ad) return;
-    if (msg.isFinal) addDubWords(msg.words || []);
+    if (msg.isFinal) { addDubWords(msg.words || []); noteHeard(msg); }
     const turns = turnsFromWords(msg.words, DC.cleanText(msg.transcript));
     if (!msg.isFinal) {
       // Keep any English we already have for the same text, then refresh it in the background.
       const old = state.live.interim;
       state.live.interim = turns.map((t, i) => ({ ...t, en: old[i] && old[i].spk === t.spk ? old[i].en : '' }));
+      // Steady mode: a turn whose translation hasn't arrived yet waits (up to a second) so it appears whole.
+      if (settings.steadyLive) state.live.interim.forEach((t, i) => { t.since = old[i] && old[i].spk === t.spk ? old[i].since || Date.now() : Date.now(); });
       liveRender();
       translateInterim();
       return;
@@ -598,6 +618,8 @@
 
   function setLive(on) {
     state.live = { on, interim: [], finals: [] };
+    state.heard = { words: [], conf: [], guess: 'de', pending: null };
+    if (box) box.style.minWidth = '';
     clearTimeout(liveTimer);
     ensureOverlay();
     if (on) {
@@ -752,18 +774,18 @@
   function goLine(delta) {
     const v = video();
     if (!v || !state.cues.length) return;
-    const i = lastCueIndex(vt(v));
+    const i = lastCueIndex(ct(v));
     let j;
-    if (delta < 0) j = i >= 0 && vt(v) - state.cues[i].start > 1.5 ? i : Math.max(0, i - 1);
+    if (delta < 0) j = i >= 0 && ct(v) - state.cues[i].start > 1.5 ? i : Math.max(0, i - 1);
     else j = Math.min(state.cues.length - 1, i + 1);
-    seekTo(state.cues[j].start, true);
+    seekTo(state.cues[j].start + (state.shift || 0), true);
   }
 
   function repeatLine() {
     const v = video();
     if (!v || !state.cues.length) return;
-    const i = lastCueIndex(vt(v));
-    if (i >= 0) seekTo(state.cues[i].start, true);
+    const i = lastCueIndex(ct(v));
+    if (i >= 0) seekTo(state.cues[i].start + (state.shift || 0), true);
   }
 
   function toggleSlow() {
@@ -791,6 +813,7 @@
     speak: 'M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z',
     star: 'M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
     explain: 'M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z',
+    bookmark: 'M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z',
     close: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
   };
   function icon(name) {
@@ -824,6 +847,8 @@
       mk('list', icon('list'), 'Transcript (V)', () => togglePanel()),
       el('span', 'dc-tsep'),
       mk('explain', icon('explain'), 'Explain this line: idioms, slang, grammar (E)', explainCurrent),
+      mk('save', icon('bookmark'), 'Save this line for review (B)', saveLine),
+      mk('mode', el('span', 'dc-tlabel', 'DE+EN'), 'German, translation or both (T)', cycleShow),
     ]);
   }
 
@@ -841,7 +866,8 @@
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
     if (!settings.enabled || !(state.cues.length || state.live.on)) return;
     const k = e.key.toLowerCase();
-    const acts = { a: () => goLine(-1), d: () => goLine(1), s: repeatLine, z: toggleSlow, x: toggleAutoPause, v: () => togglePanel(), e: explainCurrent };
+    const acts = { a: () => goLine(-1), d: () => goLine(1), s: repeatLine, z: toggleSlow, x: toggleAutoPause, v: () => togglePanel(), e: explainCurrent,
+      g: () => nudge(-0.25), h: () => nudge(0.25), t: cycleShow, b: saveLine };
     if (!acts[k]) return;
     e.preventDefault();
     e.stopPropagation();
@@ -897,7 +923,7 @@
   function onPanelPointer(e) {
     if (e.button !== 0) return;
     const t = e.target.closest('button');
-    if (t && t.classList.contains('dc-ptime')) { seekTo(state.cues[Number(t.dataset.i)].start, true); return; }
+    if (t && t.classList.contains('dc-ptime')) { seekTo(state.cues[Number(t.dataset.i)].start + (state.shift || 0), true); return; }
     if (t && t.classList.contains('dc-pspeak')) { speak(state.cues[Number(t.dataset.i)].text); return; }
     onWordClick(e);
   }
@@ -948,7 +974,7 @@
     }
     const v = video();
     if (!v || !state.cues.length) return null;
-    const i = state.activeIndex >= 0 ? state.activeIndex : lastCueIndex(vt(v));
+    const i = state.activeIndex >= 0 ? state.activeIndex : lastCueIndex(ct(v));
     if (i < 0) return null;
     return { text: state.cues[i].text, context: contextAt(i) };
   }
@@ -1029,6 +1055,7 @@
   let resumeAfterPopup = false;
 
   function closePopup() {
+    hidePeek();
     if (popup) { if (popup.dcSpan) popup.dcSpan.classList.remove('dc-sel'); popup.remove(); popup = null; }
     if (resumeAfterPopup) { const v = video(); if (v) playV(v); resumeAfterPopup = false; }
   }
@@ -1121,6 +1148,276 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && popup) closePopup(); }, true);
   document.addEventListener('click', (e) => { if (popup && root && !root.contains(e.target)) closePopup(); }, true);
 
+  // ---------- Smoother captions ----------
+  // Caption look: size (fontSize), height on screen (capPos: % of the player from the bottom,
+  // 0 = automatic) and background (capBg). The card can also be dragged up or down.
+  const CARD_BG = { none: 'rgba(0, 0, 0, 0)', light: 'rgba(12, 12, 14, .42)', dark: 'rgba(12, 12, 14, .74)', solid: 'rgba(8, 8, 10, .96)' };
+  function applyLook() {
+    if (!root) return;
+    root.style.setProperty('--dc-card', CARD_BG[settings.capBg] || CARD_BG.dark);
+    root.classList.toggle('dc-bg-none', settings.capBg === 'none');
+    root.classList.toggle('dc-pos-set', settings.capPos > 0);
+    root.style.setProperty('--dc-pos', (settings.capPos || 0) + '%');
+    const m = tools && tools.querySelector('[data-tool=mode] .dc-tlabel');
+    if (m) {
+      const tl = (settings.targetLang || 'en').toUpperCase();
+      m.textContent = settings.showDe && settings.showEn ? 'DE+' + tl : settings.showDe ? 'DE' : settings.showEn ? tl : 'Off';
+    }
+  }
+
+  function startDrag(e) {
+    const rb = root.getBoundingClientRect(), bb = box.getBoundingClientRect();
+    const y0 = e.clientY, from = rb.bottom - bb.bottom;
+    let moved = false;
+    const move = (ev) => {
+      const dy = ev.clientY - y0;
+      if (!moved && Math.abs(dy) < 5) return;
+      moved = true;
+      ev.preventDefault();
+      root.classList.add('dc-dragging');
+      settings.capPos = Math.round(Math.min(88, Math.max(1, (from - dy) / rb.height * 100)) * 10) / 10;
+      applyLook();
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('pointerup', up, true);
+      root.classList.remove('dc-dragging');
+      if (moved) { chrome.storage.sync.set({ capPos: settings.capPos }); setBadge('Caption position saved · double-click the card to reset', 2500); }
+    };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', up, true);
+  }
+  function resetPosition() {
+    if (!settings.capPos) return;
+    settings.capPos = 0;
+    applyLook();
+    chrome.storage.sync.set({ capPos: 0 });
+    setBadge('Caption position reset', 1500);
+  }
+
+  // German only, translation only, or both (T).
+  function cycleShow() {
+    const order = [[true, true], [true, false], [false, true]];
+    const cur = order.findIndex(([d, t]) => d === !!settings.showDe && t === !!settings.showEn);
+    const [d, t] = order[(cur + 1) % order.length];
+    settings.showDe = d; settings.showEn = t;
+    chrome.storage.sync.set({ showDe: d, showEn: t });
+    applySettings();
+    setBadge(d && t ? 'German + ' + langName() : d ? 'German only' : langName() + ' only', 1500);
+  }
+
+  // Caption timing nudge: G = earlier, H = later, a quarter second each. Remembered per show.
+  function nudge(d) {
+    if (state.live.on) { setBadge('Live captions follow the audio; timing can’t be moved', 2000); return; }
+    let s = Math.round(((state.shift || 0) + d) * 100) / 100;
+    if (Math.abs(s) < 0.01) s = 0;
+    state.shift = Math.max(-10, Math.min(10, s));
+    state.activeIndex = -2;
+    setBadge(state.shift === 0 ? 'Caption timing: as published' : 'Captions ' + Math.abs(state.shift).toFixed(2) + ' s ' + (state.shift > 0 ? 'later' : 'earlier') + ' (G / H)', 1800);
+    saveShow();
+  }
+
+  // ---------- Per-show memory ----------
+  // The last German / translation choice, translation language and timing nudge are kept per show
+  // (Netflix series or film, YouTube channel) and come back the next time it plays.
+  const SHOW_KEYS = ['showDe', 'showEn', 'targetLang'];
+  function onMeta(msg) {
+    if (!state.videoId || msg.videoId !== state.videoId) return;
+    if (msg.audioLang != null && SITE === 'youtube') {
+      if (msg.audioLang !== state.ytAudio) { audioSwitched(state.ytAudio, msg.audioLang); state.ytAudio = msg.audioLang; }
+    }
+    const show = String(msg.show || '').trim();
+    if (!show) return;
+    const key = (SITE === 'netflix' ? 'nf:' : 'yt:') + show.toLowerCase();
+    if (key === state.showKey) return;
+    state.showName = show;
+    applyShow(key);
+  }
+  async function applyShow(key) {
+    state.showKey = key;
+    const { showPrefs = {} } = await chrome.storage.local.get('showPrefs');
+    if (state.showKey !== key) return;
+    const p = showPrefs[key];
+    state.shift = (p && p.shift) || 0;
+    state.activeIndex = -2;
+    if (!p) return;
+    const diff = {};
+    for (const k of SHOW_KEYS) if (p[k] !== undefined && p[k] !== settings[k]) diff[k] = p[k];
+    if (!Object.keys(diff).length) return;
+    state.applyingShow = true;
+    await chrome.storage.sync.set(diff);
+    setTimeout(() => { state.applyingShow = false; }, 300);
+    setBadge('Using your last settings for ' + state.showName, 2500);
+  }
+  async function saveShow() {
+    const key = state.showKey;
+    if (!key) return;
+    const { showPrefs = {} } = await chrome.storage.local.get('showPrefs');
+    const p = { at: Date.now(), shift: state.shift || 0, name: state.showName };
+    for (const k of SHOW_KEYS) p[k] = settings[k];
+    showPrefs[key] = p;
+    const keys = Object.keys(showPrefs).sort((a, b) => (showPrefs[b].at || 0) - (showPrefs[a].at || 0));
+    for (const k of keys.slice(300)) delete showPrefs[k];
+    chrome.storage.local.set({ showPrefs });
+  }
+
+  // ---------- Save this line (B) ----------
+  function lineUrl(t) {
+    const s = Math.max(0, Math.floor(t - 1));
+    if (SITE === 'netflix') return 'https://www.netflix.com/watch/' + String(state.videoId || '').replace(/^nf:/, '') + '?t=' + s;
+    return 'https://www.youtube.com/watch?v=' + state.videoId + '&t=' + s + 's';
+  }
+  async function saveLine() {
+    const v = video();
+    let de = '', en = '', t = v ? vt(v) : 0;
+    if (state.live.on) {
+      const f = state.live.finals[state.live.finals.length - 1];
+      if (f) { de = f.text; en = (f.en || '').trim(); t = Math.max(0, t - 3); }
+    } else if (v && state.cues.length) {
+      const i = state.activeIndex >= 0 ? state.activeIndex : lastCueIndex(ct(v));
+      if (i >= 0) { de = state.cues[i].text; en = state.cues[i].en || ''; t = state.cues[i].start + (state.shift || 0); }
+    }
+    if (!de) { setBadge('No line to save yet', 1500); return; }
+    const entry = { de, en, lang: settings.targetLang, videoId: state.videoId, title: state.title || document.title, show: state.showName || '', site: SITE, t, url: lineUrl(t), at: Date.now() };
+    const { savedLines = [] } = await chrome.storage.local.get('savedLines');
+    if (savedLines.some((l) => l.videoId === entry.videoId && l.de === de)) { setBadge('This line is already saved', 1500); return; }
+    savedLines.unshift(entry);
+    await chrome.storage.local.set({ savedLines: savedLines.slice(0, 1000) });
+    const b = tools && tools.querySelector('[data-tool=save]');
+    if (b) { b.classList.add('on'); setTimeout(() => b.classList.remove('on'), 900); }
+    setBadge('Line saved for review (' + savedLines.length + ' saved)', 1800);
+  }
+
+  // ---------- Audio language changes ----------
+  const langNames = (() => { try { return new Intl.DisplayNames(['en'], { type: 'language' }); } catch (_) { return null; } })();
+  function nameOf(code) { try { return (langNames && langNames.of(code)) || code; } catch (_) { return code; } }
+  function audioSwitched(prev, next) {
+    if (!prev || !next || prev === next) return;
+    const de = /^de\b/.test(next);
+    setBadge(de ? 'Audio switched to German: captions follow it' : 'Audio switched to ' + nameOf(next) + ': the German captions won’t match what you hear', 4500);
+    if (de && SITE === 'youtube') window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+  }
+
+  // Live listen: notice when the audio stops sounding German (a scene in English, the original
+  // language of a dub, music), from the words heard and how sure the speech service is.
+  const DE_WORDS = new Set('der die das und ist nicht ich du sie wir ihr es ein eine einen dem den des zu mit auf für wie noch auch aber mal ja nein doch schon hier dann wenn weil oder sich mir mich dir dich uns kein keine bin bist sind habe hast hat haben wird werden kann muss gibt geht jetzt nur sehr gut'.split(' '));
+  const EN_WORDS = new Set('the and is are you it to of that this what have with for not on be do we they he she my your me know just like can would there yeah okay oh but get going don\'t it\'s i\'m that\'s'.split(' '));
+  function noteHeard(msg) {
+    const h = state.heard || (state.heard = { words: [], conf: [], guess: 'de', pending: null });
+    const ws = (msg.transcript || '').toLowerCase().split(/[^\p{L}']+/u).filter(Boolean);
+    if (!ws.length) return;
+    h.words.push(...ws); if (h.words.length > 40) h.words.splice(0, h.words.length - 40);
+    if (typeof msg.confidence === 'number') { h.conf.push(msg.confidence); if (h.conf.length > 6) h.conf.shift(); }
+    let de = 0, en = 0;
+    for (const w of h.words) { if (DE_WORDS.has(w)) de++; if (EN_WORDS.has(w)) en++; }
+    const conf = h.conf.length >= 4 ? h.conf.reduce((a, b) => a + b, 0) / h.conf.length : 1;
+    let guess = 'de';
+    if (h.words.length >= 10 && en >= 4 && en > de * 1.5) guess = 'en';
+    else if (conf < 0.5 && de < 3) guess = 'other';
+    // Two results in a row before changing our mind, so one odd line doesn't flip it.
+    if (guess === h.guess) { h.pending = null; return; }
+    if (h.pending !== guess) { h.pending = guess; return; }
+    h.guess = guess; h.pending = null;
+    setBadge(guess === 'de' ? 'German speech again' : guess === 'en' ? 'This part sounds like English, not German' : 'This part doesn’t sound German', 4000);
+  }
+
+  // Steady live captions: keep the card from jumping in width while words are still coming in.
+  function steadyWidth(n) {
+    if (!box) return;
+    if (!settings.steadyLive || !n) { box.style.minWidth = ''; state.live.minW = 0; return; }
+    const w = box.getBoundingClientRect().width;
+    state.live.minW = Math.max(state.live.minW || 0, w);
+    box.style.minWidth = Math.round(state.live.minW) + 'px';
+  }
+
+  // ---------- Status light: live, loading, on, paused ----------
+  function buildStatePill() {
+    const n = el('div', 'dc-state', [el('i', 'dc-sdot'), el('span', 'dc-slabel')]);
+    n.style.display = 'none';
+    return n;
+  }
+  function currentState() {
+    if (!settings.enabled || state.ad) return null;
+    const v = video();
+    if (state.live.on) {
+      const g = state.heard && state.heard.guess;
+      return g && g !== 'de' ? ['warn', g === 'en' ? 'Live · sounds like English' : 'Live · not German?'] : ['live', 'Live listening'];
+    }
+    if (state.status === 'loading') return ['load', 'Loading captions'];
+    if (state.status === 'ready') {
+      const c = state.activeIndex >= 0 && state.cues[state.activeIndex];
+      if (c && settings.showEn && !c.en) return ['load', 'Translating'];
+      if (SITE === 'netflix' && state.audioLang && !/^de\b/.test(state.audioLang)) return ['warn', 'Audio isn’t German'];
+      return v && v.paused ? ['paused', 'Paused'] : ['on', 'On' + (state.shift ? ' · ' + (state.shift > 0 ? '+' : '') + state.shift.toFixed(2) + ' s' : '')];
+    }
+    if (state.status === 'no-german') return ['off', 'No German captions'];
+    if (state.status === 'error') return ['err', 'Problem: ' + (state.message || 'see the menu')];
+    return null;
+  }
+  setInterval(() => {
+    if (!stateEl || !stateEl.isConnected) return;
+    const st = currentState();
+    if (!st) { stateEl.style.display = 'none'; return; }
+    stateEl.style.display = '';
+    const label = st[1];
+    if (stateEl.dataset.kind !== st[0]) {
+      stateEl.dataset.kind = st[0];
+      // Show the words for a few seconds after a change, then shrink to a dot (hover shows them).
+      stateEl.classList.add('dc-state-open');
+      clearTimeout(stateEl.t);
+      stateEl.t = setTimeout(() => stateEl.classList.remove('dc-state-open'), 3000);
+    }
+    stateEl.className = 'dc-state dc-st-' + st[0] + (stateEl.classList.contains('dc-state-open') ? ' dc-state-open' : '');
+    stateEl.querySelector('.dc-slabel').textContent = label;
+    stateEl.title = label;
+  }, 400);
+
+  // ---------- Hover a word for a quick meaning ----------
+  const peekCache = new Map();
+  let peekT = null, peekEl = null;
+  function hidePeek() { clearTimeout(peekT); if (peekEl) { peekEl.remove(); peekEl = null; } }
+  function onPeekOver(e) {
+    const span = e.target.closest('.dc-word');
+    if (!span || !settings.hoverPeek || popup) return;
+    if (peekEl && peekEl.dcSpan === span) return;
+    hidePeek();
+    peekT = setTimeout(() => showPeek(span), 350);
+  }
+  function onPeekOut(e) {
+    const span = e.target.closest('.dc-word');
+    if (span && e.relatedTarget && span.contains(e.relatedTarget)) return;
+    hidePeek();
+  }
+  async function showPeek(span) {
+    if (!span.isConnected || popup) return;
+    const word = DC.normalizeWord(span.textContent);
+    if (!word) return;
+    const lang = settings.targetLang;
+    const key = word.toLowerCase() + '|' + lang;
+    peekEl = el('div', 'dc-peek', el('span', 'dc-muted', '…'));
+    peekEl.dcSpan = span;
+    root.appendChild(peekEl);
+    const place = () => {
+      if (!peekEl) return;
+      const rb = root.getBoundingClientRect(), r = span.getBoundingClientRect();
+      peekEl.style.left = Math.max(6, Math.min(rb.width - peekEl.offsetWidth - 6, r.left - rb.left + r.width / 2 - peekEl.offsetWidth / 2)) + 'px';
+      peekEl.style.bottom = (rb.bottom - r.top + 6) + 'px';
+    };
+    place();
+    const me = peekEl;
+    let res = peekCache.get(key);
+    if (!res) {
+      res = await send({ type: 'lookup', word, sentence: span.parentElement ? span.parentElement.textContent : '' });
+      if (res && (res.translation || res.grammar)) peekCache.set(key, res);
+    }
+    if (peekEl !== me) return;
+    me.textContent = '';
+    if (res && res.translation) me.append(tr('b', '', res.translation));
+    if (res && res.grammar) me.append(el('span', 'dc-peek-g', res.grammar));
+    if (!me.childNodes.length) me.append(el('span', 'dc-muted', 'Click for the dictionary'));
+    place();
+  }
+
   // ---------- Messaging ----------
   function send(msg) {
     return new Promise((resolve) => {
@@ -1143,6 +1440,7 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.wordStatus) { wordStatus = changes.wordStatus.newValue || {}; recolorWords(); return; }
     if (area !== 'sync') return;
+    if (changes.hoverPeek || changes.steadyLive) { for (const k of Object.keys(changes)) settings[k] = changes[k].newValue; return; }
     if (changes.wordColors || changes.knownTop) { for (const k of Object.keys(changes)) settings[k] = changes[k].newValue; recolorWords(); return; }
     const prevTranslator = settings.translator;
     for (const k of Object.keys(changes)) settings[k] = changes[k].newValue;
@@ -1150,6 +1448,7 @@
     applySettings();
     if ((changes.smartSpeakers || changes.llmModel) && state.videoId) window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
     if (changes.translator && prevTranslator !== settings.translator) window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+    if (SHOW_KEYS.some((k) => changes[k]) && !state.applyingShow) saveShow();
     // New translation language: drop the old translations and fetch everything again.
     if (changes.targetLang) {
       closePopup();

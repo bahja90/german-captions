@@ -34,6 +34,20 @@
       <span class="aa small">A</span>
       <input type="range" min="14" max="40" step="1" data-key="fontSize">
       <span class="aa large">A</span>
+      <span class="val" id="sizeVal"></span>
+    </div>
+    <div class="sizerow">
+      <span class="lbl">Height on screen</span>
+      <span class="aa small">↓</span>
+      <input type="range" min="0" max="80" step="1" data-key="capPos" title="0 = automatic. You can also drag the caption card up or down.">
+      <span class="aa large">↑</span>
+      <span class="val" id="posVal"></span>
+    </div>
+    <div class="sizerow">
+      <span class="lbl">Background</span>
+      <div class="seg" id="bg" role="radiogroup" aria-label="Caption background">
+        <button data-bg="none" role="radio">None</button><button data-bg="light" role="radio">Light</button><button data-bg="dark" role="radio">Dark</button><button data-bg="solid" role="radio">Solid</button>
+      </div>
     </div>
     <label class="switchrow"><span>Pause when I click a word</span><input type="checkbox" class="switch" data-key="pauseOnClick"></label>
     <label class="switchrow"><span>Colour new and learning words <small class="legend"><i class="lg-common"></i>common, new <i class="lg-learning"></i>learning</small></span><input type="checkbox" class="switch" data-key="wordColors"></label>
@@ -42,7 +56,7 @@
   <div class="tiles">
     <button id="review" class="tile">
       <span class="ticon">📚</span>
-      <span class="tname">Review words</span>
+      <span class="tname">Review</span>
       <span id="due" class="tmeta"></span>
     </button>
     <button id="live" class="tile">
@@ -59,7 +73,9 @@
       <span><kbd>S</kbd> repeat line</span><span><kbd>Z</kbd> slow speed</span>
       <span><kbd>X</kbd> pause each line</span><span><kbd>V</kbd> transcript</span>
       <span><kbd>E</kbd> explain line</span><span><kbd>Esc</kbd> close card</span>
-      <span><kbd>⇧</kbd>+click word: known</span>
+      <span><kbd>T</kbd> German / translation / both</span><span><kbd>B</kbd> save this line</span>
+      <span><kbd>G</kbd> captions earlier</span><span><kbd>H</kbd> captions later</span>
+      <span><kbd>⇧</kbd>+click word: known</span><span>Drag the card to move it</span>
     </div>
   </details>
 

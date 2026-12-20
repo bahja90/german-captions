@@ -50,7 +50,7 @@ async function start(streamId, key) {
     if (!alt) return;
     const words = (alt.words || []).map((w) => ({ w: w.punctuated_word || w.word, s: w.speaker == null ? 0 : w.speaker,
       a: Math.round(t0 + w.start * 1000), b: Math.round(t0 + w.end * 1000) }));
-    report('asr-result', { transcript: alt.transcript || '', isFinal: !!j.is_final, words });
+    report('asr-result', { transcript: alt.transcript || '', isFinal: !!j.is_final, words, confidence: alt.confidence });
   };
   socket.onerror = () => {};
   socket.onclose = (ev) => {

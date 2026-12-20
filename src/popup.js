@@ -1,4 +1,4 @@
-const DEFAULTS = { targetLang: 'en', enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', wordColors: true };
+const DEFAULTS = { capPos: 0, capBg: 'dark', targetLang: 'en', enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', wordColors: true };
 const $ = (s) => document.querySelector(s);
 let tab = null, liveOn = false, trName = 'English';
 
@@ -25,12 +25,25 @@ async function init() {
   document.querySelectorAll('[data-key]').forEach((el) => {
     const k = el.dataset.key;
     if (el.type === 'checkbox') el.checked = !!s[k]; else el.value = s[k];
-    el.addEventListener('input', () => chrome.storage.sync.set({ [k]: el.type === 'checkbox' ? el.checked : Number(el.value) }));
+    // Sliders send many 'input' events while dragged; chrome.storage.sync allows only about two
+    // writes a second, so writing each one made most of them fail and the text size seemed stuck.
+    // Write a slider's value once it settles, and when it's let go.
+    let t = null;
+    const write = () => { clearTimeout(t); chrome.storage.sync.set({ [k]: el.type === 'checkbox' ? el.checked : Number(el.value) }); };
+    if (el.type === 'range') {
+      el.addEventListener('input', () => { showVals(); clearTimeout(t); t = setTimeout(write, 200); });
+      el.addEventListener('change', write);
+    } else el.addEventListener('input', write);
   });
+  showVals();
+  const syncBg = (v) => document.querySelectorAll('#bg button').forEach((b) => { b.classList.toggle('on', b.dataset.bg === v); b.setAttribute('aria-checked', String(b.dataset.bg === v)); });
+  syncBg(s.capBg);
+  $('#bg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; chrome.storage.sync.set({ capBg: b.dataset.bg }); syncBg(b.dataset.bg); });
   $('#review').addEventListener('click', () => { chrome.tabs.create({ url: chrome.runtime.getURL('src/review.html') }); window.close(); });
   const { savedWords = [] } = await chrome.storage.local.get('savedWords');
   const due = DCSrs.dueCount(savedWords, Date.now());
-  $('#due').textContent = savedWords.length ? (due ? due + ' due now' : 'All caught up') : 'Save words with ☆';
+  const { savedLines = [] } = await chrome.storage.local.get('savedLines');
+  $('#due').textContent = savedWords.length ? (due ? due + ' words due' : 'All caught up') + (savedLines.length ? ' · ' + savedLines.length + ' lines' : '') : savedLines.length ? savedLines.length + ' saved lines' : 'Save words with ☆, lines with B';
   $('#due').classList.toggle('has', due > 0);
   $('#options').addEventListener('click', (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); });
   syncMaster();
@@ -66,6 +79,12 @@ async function init() {
       $('#live .tmeta').textContent = 'Captions what the German voices say';
     }
   });
+}
+
+function showVals() {
+  $('#sizeVal').textContent = $('[data-key=fontSize]').value + 'px';
+  const p = Number($('[data-key=capPos]').value);
+  $('#posVal').textContent = p ? p + '%' : 'Auto';
 }
 
 function setStatus(kind, text) {

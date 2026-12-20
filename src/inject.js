@@ -164,6 +164,24 @@
     if (ev.data.type === 'reload') load(true);
     else if (ev.data.type === 'config' && ev.data.lang && ev.data.lang !== target) { target = ev.data.lang; if (loadedFor) load(true); }
   });
+  // Which show (channel) this is and which audio track plays, for per-show settings and for
+  // noticing a switch to another audio language on videos with several audio tracks.
+  setInterval(() => {
+    try {
+      const p = document.getElementById('movie_player');
+      if (!p || !p.getVideoData) return;
+      const d = p.getVideoData() || {};
+      if (!d.video_id) return;
+      let audioLang = null;
+      const all = p.getAvailableAudioTracks ? p.getAvailableAudioTracks() || [] : [];
+      if (all.length > 1 && p.getAudioTrack) {
+        const a = p.getAudioTrack();
+        const id = a && (a.id || (a.getId && a.getId()) || '');
+        audioLang = String(id || '').split('.')[0].toLowerCase() || null;
+      }
+      post({ type: 'meta', videoId: d.video_id, show: d.author || '', audioLang });
+    } catch (_) { /* ignore */ }
+  }, 2000);
   // Safety net for navigations that don't fire the event.
   setInterval(() => {
     const id = currentUrlVideoId();

@@ -21,7 +21,18 @@ Shows German captions and English captions together on YouTube. Click any German
 
 ## Study tools
 
-Buttons at the top left of the video, plus keyboard shortcuts: **A** previous line, **D** next line, **S** repeat this line, **Z** slow speed (0.75×), **X** pause after each line, **V** transcript panel (every line, click a time to jump, click a word for its card). In a word card, 🔊 reads the word aloud with your computer's German voice, and the grammar line shows the article, genitive and plural (nouns) or the main verb forms.
+Buttons at the top left of the video, plus keyboard shortcuts: **A** previous line, **D** next line, **S** repeat this line, **Z** slow speed (0.75×), **X** pause after each line, **V** transcript panel, **T** German/translation/both, **B** save line, **G**/**H** timing (every line, click a time to jump, click a word for its card). In a word card, 🔊 reads the word aloud with your computer's German voice, and the grammar line shows the article, genitive and plural (nouns) or the main verb forms.
+
+## Smoother captions (v0.7)
+- **Status light** (top left of the video): green = on, grey = paused, yellow = loading or translating, red = Live listen, orange = the audio doesn't sound German. It shows words for a few seconds after a change, then shrinks to a dot; hover it to read it.
+- **T** switches between German + translation, German only and translation only (also the DE+EN button in the toolbar).
+- **G / H** move the captions a quarter second earlier / later if they're out of sync.
+- **B** saves the line on screen. Saved lines are on the review page (Saved lines tab), with a link back to that moment in the video.
+- **Hover** a German word for a quick meaning; click it for the full card.
+- **Size, height and background** are in the toolbar menu. You can also drag the caption card up or down; double-click it to put it back.
+- **Per show**: German / translation choice, translation language and timing nudge are remembered for each Netflix show or YouTube channel.
+- **Audio language changes** are noticed: switching Netflix (or a multi-audio YouTube video) to another audio language shows a note, and Live listen warns when a part doesn't sound German.
+- **Steady live captions**: in Live listen, a line waits (up to a second) for its translation so both appear together, and the card no longer jumps in width.
 
 ## English or Arabic
 The translation can be **English or Arabic**. Switch it with **Translate into** in the toolbar menu (or Settings → Translation). Arabic changes the line under each German caption (shown right to left), the meaning in word cards (dictionary meanings are translated into Arabic; hover one to see the English original), the ✨ explainer (notes in Arabic), and Live listen. On Netflix the extension uses Netflix's own Arabic subtitles when the title has them, otherwise DeepL (if a key is set), free Google Translate, or your free Google AI key. On YouTube it uses YouTube's Arabic machine translation first, then upgrades it the same way.

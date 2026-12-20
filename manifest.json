@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Dual Captions: German + English / Arabic",
   "short_name": "Dual Captions",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Shows German captions with an English or Arabic translation on YouTube and Netflix. Click any German word to see its meaning.",
   "icons": {
     "16": "icons/icon16.png",

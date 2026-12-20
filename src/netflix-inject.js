@@ -229,6 +229,32 @@
     }
   }, 300);
 
+  // The show's name (series or film), for per-show settings. Read from the player's metadata,
+  // else from the title shown with the player controls; remembered once found.
+  const shows = new Map();
+  function showName(id) {
+    if (shows.get(id)) return shows.get(id);
+    let name = '';
+    try {
+      const md = window.netflix.appContext.state.playerApp.getState().videoPlayer.videoMetadata[id];
+      const v = md && (md._metadata && md._metadata.video || md.getMetadata && md.getMetadata()._metadata.video);
+      if (v && v.title) name = String(v.title);
+    } catch (_) { /* ignore */ }
+    if (!name) {
+      const t = document.querySelector('[data-uia="video-title"]');
+      const h = t && t.querySelector('h4');
+      name = ((h || t) && (h || t).textContent || '').trim();
+    }
+    if (name) shows.set(id, name);
+    return name;
+  }
+  setInterval(() => {
+    const id = currentId();
+    if (!id) return;
+    const show = showName(id);
+    if (show) post({ type: 'meta', videoId: 'nf:' + id, show });
+  }, 2000);
+
   // Netflix is a single-page app: watch for moving to another title or episode.
   let lastPath = location.pathname;
   setInterval(() => {
