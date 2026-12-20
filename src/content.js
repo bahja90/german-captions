@@ -211,6 +211,10 @@
   // turns: [{de, en}]; several turns mean several people are speaking.
   function render(turns, tail) {
     if (!ensureOverlay()) return;
+    // Same words as on screen already: leave the line alone (keeps hover cards and selections steady).
+    const sig = JSON.stringify([turns, tail, settings.targetLang]);
+    if (sig === box.dcSig && box.isConnected) return;
+    box.dcSig = sig;
     const wasEmpty = !box.childNodes.length;
     if (peekEl && box.contains(peekEl.dcSpan)) hidePeek();
     box.textContent = '';
@@ -1166,8 +1170,11 @@
   }
 
   function startDrag(e) {
+    // No text selection or native drag while moving the card (those cancel the pointer).
+    e.preventDefault();
     const rb = root.getBoundingClientRect(), bb = box.getBoundingClientRect();
-    const y0 = e.clientY, from = rb.bottom - bb.bottom;
+    const y0 = e.clientY, from = rb.bottom - bb.bottom, id = e.pointerId;
+    try { box.setPointerCapture(id); } catch (_) { /* ignore */ }
     let moved = false;
     const move = (ev) => {
       const dy = ev.clientY - y0;
@@ -1178,14 +1185,20 @@
       settings.capPos = Math.round(Math.min(88, Math.max(1, (from - dy) / rb.height * 100)) * 10) / 10;
       applyLook();
     };
+    let done = false;
     const up = () => {
+      if (done) return;
+      done = true;
       window.removeEventListener('pointermove', move, true);
-      window.removeEventListener('pointerup', up, true);
+      for (const t of ['pointerup', 'pointercancel']) window.removeEventListener(t, up, true);
+      box.removeEventListener('lostpointercapture', up);
+      try { box.releasePointerCapture(id); } catch (_) { /* ignore */ }
       root.classList.remove('dc-dragging');
       if (moved) { chrome.storage.sync.set({ capPos: settings.capPos }); setBadge('Caption position saved · double-click the card to reset', 2500); }
     };
     window.addEventListener('pointermove', move, true);
-    window.addEventListener('pointerup', up, true);
+    for (const t of ['pointerup', 'pointercancel']) window.addEventListener(t, up, true);
+    box.addEventListener('lostpointercapture', up);
   }
   function resetPosition() {
     if (!settings.capPos) return;
@@ -1417,6 +1430,10 @@
     if (!me.childNodes.length) me.append(el('span', 'dc-muted', 'Click for the dictionary'));
     place();
   }
+
+  // While Claude is developing the extension (unpacked install), the background page reloads the
+  // extension when its files change; open video tabs ping it so that check keeps running.
+  setInterval(() => { if (chrome.runtime && chrome.runtime.id) send({ type: 'dev-check' }); }, 4000);
 
   // ---------- Messaging ----------
   function send(msg) {

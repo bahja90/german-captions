@@ -452,11 +452,46 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   }
 });
 
+// ---------- Developer auto-reload ----------
+// Only for an unpacked install (the one Claude updates on Mohamed's Mac): when dev-stamp.txt
+// changes on disk, reload the extension, then reload open YouTube and Netflix video tabs so they
+// run the new version. Store installs never do this.
+let devBusy = false;
+async function devCheck() {
+  if (devBusy) return;
+  devBusy = true;
+  try {
+    const self = await chrome.management.getSelf();
+    if (self.installType !== 'development') return;
+    const r = await fetch(chrome.runtime.getURL('dev-stamp.txt'), { cache: 'no-store' });
+    if (!r.ok) return;
+    const stamp = (await r.text()).trim();
+    const { devStamp } = await chrome.storage.session.get('devStamp');
+    if (!devStamp) { await chrome.storage.session.set({ devStamp: stamp }); return; }
+    if (devStamp !== stamp) {
+      await chrome.storage.local.set({ devReloadTabs: true });
+      chrome.runtime.reload();
+    }
+  } catch (_) { /* file missing or not readable: nothing to do */ } finally { devBusy = false; }
+}
+chrome.runtime.onInstalled.addListener(async () => {
+  const { devReloadTabs } = await chrome.storage.local.get('devReloadTabs');
+  if (!devReloadTabs) return;
+  await chrome.storage.local.remove('devReloadTabs');
+  const tabs = await chrome.tabs.query({ url: ['https://www.youtube.com/watch*', 'https://www.netflix.com/watch/*'] });
+  for (const t of tabs) chrome.tabs.reload(t.id).catch(() => {});
+});
+chrome.alarms && chrome.alarms.create('dev-check', { periodInMinutes: 0.5 });
+chrome.alarms && chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'dev-check') devCheck(); });
+
 // ---------- Message router ----------
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.target === 'offscreen') return false;
   (async () => {
     switch (msg.type) {
+      case 'dev-check':
+        devCheck();
+        return null;
       case 'translate-batch': {
         const { deeplKey } = await getKeys();
         const lang = await targetLang();
