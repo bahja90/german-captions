@@ -37,6 +37,7 @@ async function init() {
   });
   showVals();
   const syncBg = (v) => document.querySelectorAll('#bg button').forEach((b) => { b.classList.toggle('on', b.dataset.bg === v); b.setAttribute('aria-checked', String(b.dataset.bg === v)); });
+  if (!['none', 'light', 'dark'].includes(s.capBg)) { s.capBg = 'dark'; chrome.storage.sync.set({ capBg: 'dark' }); }
   syncBg(s.capBg);
   $('#bg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; chrome.storage.sync.set({ capBg: b.dataset.bg }); syncBg(b.dataset.bg); });
   $('#review').addEventListener('click', () => { chrome.tabs.create({ url: chrome.runtime.getURL('src/review.html') }); window.close(); });

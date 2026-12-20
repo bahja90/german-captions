@@ -1155,11 +1155,11 @@
   // ---------- Smoother captions ----------
   // Caption look: size (fontSize), height on screen (capPos: % of the player from the bottom,
   // 0 = automatic) and background (capBg). The card can also be dragged up or down.
-  const CARD_BG = { none: 'rgba(0, 0, 0, 0)', light: 'rgba(12, 12, 14, .3)', dark: 'rgba(12, 12, 14, .74)', solid: '#000' };
+  const CARD_BG = { none: 'rgba(0, 0, 0, 0)', light: 'rgba(12, 12, 14, .3)', dark: 'rgba(12, 12, 14, .74)' };
   function applyLook() {
     if (!root) return;
     root.style.setProperty('--dc-card', CARD_BG[settings.capBg] || CARD_BG.dark);
-    for (const k of ['none', 'light', 'solid']) root.classList.toggle('dc-bg-' + k, settings.capBg === k);
+    for (const k of ['none', 'light']) root.classList.toggle('dc-bg-' + k, settings.capBg === k);
     root.classList.toggle('dc-pos-set', settings.capPos > 0);
     root.style.setProperty('--dc-pos', (settings.capPos || 0) + '%');
     const m = tools && tools.querySelector('[data-tool=mode] .dc-tlabel');

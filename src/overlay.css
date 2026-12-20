@@ -274,8 +274,6 @@ html.dc-active .player-timedtext { display: none !important; }
 }
 .dc-peek b { font-weight: 600; display: block; }
 .dc-peek-g { display: block; color: #9fc8ff; font-size: 12px; margin-top: 1px; }
-/* Light: see-through, no blur. Solid: fully black box, like TV captions. */
+/* Light: see-through, no blur. */
 .dc-root.dc-bg-light .dc-box { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .dc-root.dc-bg-light .dc-de, .dc-root.dc-bg-light .dc-en { text-shadow: 0 0 2px #000, 0 1px 3px #000; }
-.dc-root.dc-bg-solid .dc-box { border-radius: 4px; -webkit-backdrop-filter: none; backdrop-filter: none; }
-.dc-root.dc-bg-solid .dc-de, .dc-root.dc-bg-solid .dc-en { text-shadow: none; }
