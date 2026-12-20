@@ -365,6 +365,9 @@ async function grammarLine(word) {
       const detail = (g[3] || '').replace(/genitive/g, 'gen.').replace(/plural/g, 'pl.').replace(/,\s*/g, ' · ');
       return (ARTICLE[g[2]] + ' ' + g[1] + (detail ? ' · ' + detail : '')).slice(0, 140);
     }
+    // An inflected form's page ("strong nominative masculine singular of stolz") has no useful
+    // grammar line of its own: show nothing rather than the inflection label.
+    if (/\b(nominative|accusative|dative|genitive|strong|weak|mixed)\b[^()]*\b(masculine|feminine|neuter|singular|plural)\b/i.test(t) && !/\(/.test(t.split(' ')[1] || '(')) return '';
     const v = t.match(/^(\S+)\s*\((.*)\)/); // verbs and adjectives
     if (v) return (v[1] + ' · ' + v[2].replace(/third-person singular present/g, 'er/sie/es').replace(/past tense/g, 'Prät.').replace(/past participle/g, 'Part. II')
       .replace(/auxiliary/g, 'Hilfsverb').replace(/comparative/g, 'Komp.').replace(/superlative/g, 'Sup.').replace(/,\s*/g, ' · ')).slice(0, 160);
