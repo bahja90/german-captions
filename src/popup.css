@@ -67,3 +67,5 @@ kbd { display: inline-block; min-width: 20px; text-align: center; font: 600 11px
 .legend i { display: inline-block; width: 14px; height: 9px; border-radius: 3px; }
 .lg-common { border-bottom: 2px solid #6cc8ff; height: 6px !important; border-radius: 0 !important; }
 .lg-learning { background: #f2c94c55; margin-left: 6px; }
+.status.warn .dot { background: var(--warn); }
+.tile.suggest { border-color: var(--warn); background: #f2c94c14; }

@@ -385,6 +385,21 @@ async function stopLive() {
   return { ok: true };
 }
 
+// Keyboard shortcut (Alt+Shift+L): start or stop Live listen on the current tab. A shortcut
+// counts as the user invoking the extension, so tab capture is allowed without the menu.
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command !== 'toggle-live' || !tab || tab.id == null) return;
+  if (liveTabId === null) liveTabId = (await chrome.storage.session.get('liveTabId')).liveTabId ?? null;
+  if (liveTabId === tab.id) { await stopLive(); return; }
+  try {
+    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    const r = await startLive(tab.id, streamId);
+    if (!r.ok) chrome.tabs.sendMessage(tab.id, { type: 'live-error', message: r.error }).catch(() => {});
+  } catch (e) {
+    chrome.tabs.sendMessage(tab.id, { type: 'live-error', message: 'Could not capture this tab: ' + (e && e.message || e) }).catch(() => {});
+  }
+});
+
 // ---------- Message router ----------
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.target === 'offscreen') return false;

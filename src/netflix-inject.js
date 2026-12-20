@@ -12,14 +12,26 @@
   const FROM_CONTENT = 'dual-captions:content';
   const files = new Map(); // movieId -> { de, en } subtitle files (TTML text)
   let busy = null;          // movieId we are currently fetching tracks for
+  let pending = null;       // 'de' | 'decc' | 'en': the track we just asked the player for
 
   function post(msg) { window.postMessage({ source: FROM_MAIN, ...msg }, location.origin); }
   function currentId() { const m = location.pathname.match(/^\/watch\/(\d+)/); return m ? m[1] : null; }
   function entry(id) { if (!files.has(id)) files.set(id, {}); return files.get(id); }
 
+  // Which kind of German file is this? 'decc' = closed captions (written from the German
+  // audio, so they match a German dub word for word), 'de' = normal subtitles (on a dubbed
+  // show these are translated from the ORIGINAL language and say something different).
+  function deKind() {
+    if (pending === 'de' || pending === 'decc') return pending;
+    const p = player();
+    let t = null;
+    try { t = p && p.getTimedTextTrack(); } catch (_) { /* ignore */ }
+    return t && /^de\b/i.test(t.bcp47 || '') && isCC(t) ? 'decc' : 'de';
+  }
+
   function onSubtitleFile(text) {
     const lang = ((text.match(/<tt\b[^>]*\bxml:lang="([^"]+)"/) || [])[1] || '').toLowerCase();
-    const key = /^de\b/.test(lang) ? 'de' : /^en\b/.test(lang) ? 'en' : null;
+    let key = /^de\b/.test(lang) ? 'de' : /^en\b/.test(lang) ? 'en' : null;
     if (!key) return;
     const id = (text.match(/nttm:movieID="(\d+)"/) || [])[1] || currentId();
     if (!id) return;
@@ -28,6 +40,7 @@
     const type = (text.match(/nttm:textType="([^"]+)"/) || [])[1] || '';
     const lines = (text.match(/<p\b/g) || []).length;
     if (/forced/i.test(type) || lines < 25) return;
+    if (key === 'de') key = /cc|caption|sdh/i.test(type) ? 'decc' : deKind();
     const e = entry(id);
     if (e[key]) return;
     e[key] = text;
@@ -68,30 +81,64 @@
     } catch (_) { return null; }
   }
 
-  function pickTrack(list, lang) {
+  function isCC(t) { return t.rawTrackType === 'CLOSEDCAPTIONS' || t.trackType === 'ASSISTIVE'; }
+
+  function pickTrack(list, lang, cc) {
     const ok = list.filter((t) => new RegExp('^' + lang + '\\b', 'i').test(t.bcp47 || '') && !t.isForcedNarrative && !t.isNoneTrack && !t.isImageBased);
+    if (cc === true) return ok.find(isCC) || null;
+    if (cc === false) return ok.find((t) => !isCC(t)) || null;
     ok.sort((a, b) => (a.trackType === 'PRIMARY' ? 0 : 1) - (b.trackType === 'PRIMARY' ? 0 : 1));
     return ok[0] || null;
   }
 
+  // What the viewer hears. A German dub of a show made in another language has
+  // isNative=false; the original language track has isNative=true.
+  function audioInfo(p) {
+    try {
+      const a = p.getAudioTrack();
+      const orig = (p.getAudioTrackList() || []).find((t) => t.isNative);
+      return {
+        lang: (a && a.bcp47 || '').toLowerCase(),
+        dub: !!(a && /^de\b/i.test(a.bcp47 || '') && orig && !/^de\b/i.test(orig.bcp47 || '')),
+        original: orig ? String(orig.displayName || orig.bcp47).replace(/\s*\[[^\]]*\]/g, '') : '',
+      };
+    } catch (_) { return { lang: '', dub: false, original: '' }; }
+  }
+
   let announced = null, tried = null;
+  // Decide which German file fits what the viewer hears, and hand it to the overlay.
+  // announced = "<movieId>|<file kind>|<audio language>" so switching the audio re-runs this.
   function announce(force) {
     const id = currentId();
     if (!id) { if (announced) post({ type: 'no-video' }); announced = null; return; }
+    const p = player();
+    if (!p) return;
+    let list = [];
+    try { list = p.getTimedTextTrackList() || []; } catch (_) { /* ignore */ }
+    if (!list.length) return;
+    const audio = audioInfo(p);
+    const germanAudio = /^de\b/.test(audio.lang);
+    // With German audio, closed captions are a transcript of what is said: use them if they exist.
+    const wantCC = germanAudio && !!pickTrack(list, 'de', true);
+    const deKey = wantCC ? 'decc' : 'de';
     const e = files.get(id) || {};
-    if (e.de && (e.en || tried === id)) {
-      if (announced === id && !force) return;
-      announced = id;
+    const key = id + '|' + deKey + '|' + audio.lang;
+    if (e[deKey] && (e.en || tried === key)) {
+      if (announced === key && !force) return;
+      announced = key;
+      // Normal German subtitles on a German dub: they are translated from the original language
+      // and won't match the German voices. Tell the overlay so it can say so.
+      const dub = audio.dub && deKey === 'de' ? { original: audio.original } : null;
       post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: true, site: 'netflix' });
-      post({ type: 'netflix-ttml', videoId: 'nf:' + id, text: e.de, enText: e.en || null });
+      post({ type: 'netflix-ttml', videoId: 'nf:' + id, text: e[deKey], enText: e.en || null, dubMismatch: dub, cc: deKey === 'decc' });
       return;
     }
-    if (tried !== id) requestTracks(id);
+    if (tried !== key) requestTracks(id, key, wantCC);
   }
 
   // Ask the player for the German (and Netflix's own English) subtitles, then put the
   // viewer's own subtitle choice back.
-  async function requestTracks(id) {
+  async function requestTracks(id, key, wantCC) {
     if (busy) return;
     const p = player();
     const v = document.querySelector('video');
@@ -99,25 +146,28 @@
     let list = [];
     try { list = p.getTimedTextTrackList() || []; } catch (_) { return; }
     if (!list.length) return;
-    const de = pickTrack(list, 'de');
+    const de = wantCC ? pickTrack(list, 'de', true) : (pickTrack(list, 'de', false) || pickTrack(list, 'de'));
+    const deKey = wantCC ? 'decc' : 'de';
     if (!de) {
-      tried = id;
-      if (announced !== id) { announced = id; post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: false, site: 'netflix' }); }
+      tried = key;
+      if (announced !== key) { announced = key; post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: false, site: 'netflix' }); }
       return;
     }
     busy = id;
     post({ type: 'video', videoId: 'nf:' + id, title: document.title, hasGerman: true, site: 'netflix' });
     const before = p.getTimedTextTrack();
     const e = entry(id);
-    for (const [lang, track] of [['de', de], ['en', pickTrack(list, 'en')]]) {
-      if (!track || e[lang]) continue;
+    for (const [k, track] of [[deKey, de], ['en', pickTrack(list, 'en', false) || pickTrack(list, 'en')]]) {
+      if (!track || e[k]) continue;
+      pending = k;
       try { await p.setTimedTextTrack(track); } catch (_) { /* ignore */ }
-      for (let i = 0; i < 32 && !e[lang]; i++) await new Promise((r) => setTimeout(r, 250));
+      for (let i = 0; i < 32 && !e[k]; i++) await new Promise((r) => setTimeout(r, 250));
+      pending = null;
     }
     if (before) { try { await p.setTimedTextTrack(before); } catch (_) { /* ignore */ } }
     busy = null;
-    tried = id;
-    if (!e.de) { post({ type: 'error', message: 'Netflix did not send the German subtitles. Turn on German subtitles in Netflix once, then reload.' }); return; }
+    tried = key;
+    if (!e[deKey]) { post({ type: 'error', message: 'Netflix did not send the German subtitles. Turn on German subtitles in Netflix once, then reload.' }); return; }
     announce();
   }
 

@@ -19,6 +19,7 @@
     englishSource: '', // 'deepl' | 'youtube' | ''
     activeIndex: -2,
     live: { on: false, interim: [], finals: [] },
+    dub: null,         // Netflix: { original } when the German subtitles don't match a German dub
   };
 
   // ---------- DOM ----------
@@ -31,7 +32,7 @@
     return n;
   }
 
-  let root, box, badge, popup, tools, panel, panelList;
+  let root, box, badge, notice, popup, tools, panel, panelList;
 
   function ensureOverlay() {
     const player = playerEl();
@@ -40,6 +41,8 @@
     root = document.createElement('div');
     root.className = 'dc-root dc-site-' + SITE;
     badge = el('div', 'dc-badge');
+    notice = el('div', 'dc-notice');
+    notice.style.display = 'none';
     box = el('div', 'dc-box');
     tools = buildTools();
     panelList = el('div', 'dc-plist');
@@ -51,7 +54,8 @@
     panel.querySelector('.dc-pclose').addEventListener('click', () => togglePanel(false));
     ['wheel', 'pointerdown'].forEach((t) => panelList.addEventListener(t, () => { state.panelUserAt = Date.now(); }, { passive: true }));
     panelList.addEventListener('pointerdown', onPanelPointer);
-    root.append(badge, box, tools, panel);
+    root.append(badge, notice, box, tools, panel);
+    renderNotice();
     // Keep clicks on captions from pausing/playing the video underneath.
     ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup'].forEach((t) =>
       root.addEventListener(t, (e) => e.stopPropagation()));
@@ -70,6 +74,7 @@
     root.classList.toggle('dc-has-cues', state.cues.length > 0 || state.live.on);
     root.classList.toggle('dc-no-de', !settings.showDe);
     root.classList.toggle('dc-no-en', !settings.showEn);
+    renderNotice();
   }
 
   function setBadge(text, ms) {
@@ -79,6 +84,25 @@
     clearTimeout(setBadge.t);
     if (text && ms) setBadge.t = setTimeout(() => { badge.style.display = 'none'; }, ms);
   }
+
+  // A note that stays up (until closed) when the German subtitles can't match the voices:
+  // on a German dub of e.g. a Japanese show, Netflix's German subtitles are translated from
+  // the Japanese script, while the German voice actors read a different script.
+  function renderNotice() {
+    if (!notice) return;
+    const d = state.dub;
+    if (!d || d.closed || state.live.on || !settings.enabled) { notice.style.display = 'none'; return; }
+    const from = d.original ? 'the ' + d.original + ' original' : 'the original language';
+    const close = el('button', 'dc-notice-x', '✕', { title: 'Hide' });
+    close.addEventListener('click', () => { d.closed = true; renderNotice(); });
+    notice.replaceChildren(
+      el('div', 'dc-notice-t', 'These German subtitles won’t match the German voices'),
+      el('div', 'dc-notice-b', 'Netflix translated them from ' + from + ', and the German dub uses a different script. ' +
+        'To caption what the voices actually say, press ' + LIVE_KEY + ' (or Live listen in the Dual Captions menu).'),
+      close);
+    notice.style.display = '';
+  }
+  const LIVE_KEY = /Mac/i.test(navigator.platform) ? '⌥⇧L' : 'Alt+Shift+L';
 
   // ---------- Word status (new / learning / known) and frequency ----------
   // wordStatus: { lowercased word: 'k' (known) | 'l' (learning) }, kept in chrome.storage.local.
@@ -206,6 +230,8 @@
     state.englishSource = '';
     state.smart = null;
     state.apDone = -1;
+    state.dub = null;
+    renderNotice();
     closePopup();
     if (root) { show('', ''); schedulePanel(); }
   }
@@ -224,7 +250,7 @@
     state.activeIndex = -2;
     applySettings();
     schedulePanel();
-    setBadge(msg.isAuto ? 'Dual captions on (German auto-captions)' : SITE === 'netflix' ? 'Dual captions on (Netflix German subtitles)' : 'Dual captions on', 3000);
+    if (!state.dub) setBadge(msg.isAuto ? 'Dual captions on (German auto-captions)' : SITE === 'netflix' ? (msg.cc ? 'Dual captions on (Netflix German closed captions, matching the audio)' : 'Dual captions on (Netflix German subtitles)') : 'Dual captions on', 3000);
     if (msg.isAuto && settings.smartSpeakers) startSmart(msg.videoId, msg.de, cues);
 
     // 'YouTube English' only exists on YouTube; elsewhere always translate.
@@ -235,7 +261,7 @@
     // Translate each speaker's part on its own so German and English turns line up.
     cues.forEach((c) => { c.parts = DC.splitSpeakers(c.text); });
     const texts = cues.flatMap((c) => c.parts);
-    const req = { type: 'translate-batch', cacheKey: 'v:' + videoId + (msg.isAuto ? ':a' : '') + ':s', texts, allowFallback: true };
+    const req = { type: 'translate-batch', cacheKey: 'v:' + videoId + (msg.isAuto ? ':a' : '') + (msg.cc ? ':cc' : '') + ':s', texts, allowFallback: true };
     let res = await send(req);
     if (!res && state.videoId === videoId) { await new Promise((r) => setTimeout(r, 1500)); res = await send(req); }
     if (!res && state.videoId === videoId) setBadge('English translation failed to load. Reload the page to try again.', 6000);
@@ -275,7 +301,13 @@
     } else if (msg.type === 'captions') {
       if (!state.live.on) onCaptions(msg);
     } else if (msg.type === 'netflix-ttml') {
-      if (!state.live.on) onCaptions({ videoId: msg.videoId, isAuto: false, de: dfxpToEvents(msg.text), en: msg.enText ? dfxpToEvents(msg.enText) : null, enSource: 'netflix' });
+      if (state.live.on) return;
+      const changed = msg.videoId !== state.videoId;
+      onCaptions({ videoId: msg.videoId, isAuto: false, de: dfxpToEvents(msg.text), en: msg.enText ? dfxpToEvents(msg.enText) : null, enSource: 'netflix', cc: msg.cc });
+      // onCaptions resets per-video state first, so set the dub note after it.
+      const closed = !changed && state.dub && state.dub.closed;
+      state.dub = msg.dubMismatch ? { ...msg.dubMismatch, closed } : null;
+      renderNotice();
     } else if (msg.type === 'error') {
       state.status = 'error';
       state.message = msg.message;
@@ -506,6 +538,7 @@
     ensureOverlay();
     if (on) { state.status = 'live'; document.documentElement.classList.add('dc-active'); show('', ''); setBadge('Listening for German speech…', 4000); }
     else { state.status = state.cues.length ? 'ready' : 'idle'; state.activeIndex = -2; show('', ''); setBadge('Live listening stopped', 2500); applySettings(); }
+    renderNotice();
   }
 
   // ---------- Study tools: line navigation, replay, slow speed, transcript, pronunciation ----------
@@ -899,7 +932,7 @@
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg.type === 'status') {
       reply({ videoId: state.videoId, title: state.title, status: state.status, message: state.message,
-        isAuto: state.isAuto, cueCount: state.cues.length, englishSource: state.englishSource, live: state.live.on });
+        isAuto: state.isAuto, cueCount: state.cues.length, englishSource: state.englishSource, live: state.live.on, dub: state.dub && !state.live.on ? state.dub.original || 'original' : null });
     } else if (msg.type === 'asr') onAsr(msg);
     else if (msg.type === 'live') setLive(msg.on);
     else if (msg.type === 'live-error') { setLive(false); setBadge('Live listening: ' + msg.message, 7000); }

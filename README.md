@@ -26,6 +26,8 @@ Buttons at the top left of the video, plus keyboard shortcuts: **A** previous li
 ## Netflix
 Open any title that has German subtitles (for example the German series *Dark*). Start playing; the extension asks Netflix for its German subtitle file and shows German + English with the same tools as on YouTube. If you reloaded the extension while Netflix was open, reload the Netflix tab once. You don't need to switch Netflix's own subtitles on; the extension hides them while it runs.
 
+**Dubbed shows (for example the anime *Ultraman*):** when you listen to a German dub of a show made in another language, Netflix's German subtitles are translated from the original script, not from the German dub, so they often say something different from the voices. If Netflix has German closed captions for the dub, the extension uses those (they match the audio). If not, it shows a note on the video; press **Alt+Shift+L** (⌥⇧L on Mac) or **🎤 Live listen** to caption what the German voices actually say. The shortcut can be changed at chrome://extensions/shortcuts.
+
 ## Word colours
 New words that are among the 2000 most common in German film and TV get a blue underline: learn those first. Words you're learning get a yellow highlight. Open a word card and choose New, Learning or Known, or Shift-click a word to mark it known. Saving a word with ☆ marks it as learning. In Settings you can say you already know the most common 100 to 2000 words. Frequency list: FrequencyWords by Hermit Dave (OpenSubtitles 2018), CC BY-SA 4.0.
 

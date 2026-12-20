@@ -40,6 +40,13 @@ async function init() {
       live: 'Live listening is on.',
     };
     setStatus(st.status, map[st.status] || st.status);
+    // German dub with subtitles translated from another language: Live listen is the way to
+    // get captions that match the voices.
+    if (st.dub && !liveOn) {
+      setStatus('warn', 'These German subtitles are translated from the ' + st.dub + ' original, so they won’t match the German voices. Use Live listen below.');
+      $('#live').classList.add('suggest');
+      $('#live .tmeta').textContent = 'Captions what the German voices say · ' + (/Mac/i.test(navigator.platform) ? '⌥⇧L' : 'Alt+Shift+L');
+    }
   });
 }
 
