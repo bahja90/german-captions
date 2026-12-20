@@ -365,7 +365,8 @@ async function grammarLine(word) {
   } catch (_) { return ''; }
 }
 
-async function lookup(word, sentence) {
+const quickCache = new Map();
+async function lookup(word, sentence, quick) {
   const { deeplKey } = await getKeys();
   const lang = await targetLang();
   const translationP = (async () => {
@@ -376,6 +377,12 @@ async function lookup(word, sentence) {
     // Google blocked: the free Google AI key can still translate one word.
     try { return { text: (await llmTranslate([word], lang))[0], source: 'Google AI' }; } catch (_) { return null; }
   })();
+  // Hover card: only the meaning, as fast as possible (cached per word and language).
+  if (quick) {
+    const k = lang + '|' + word.toLowerCase();
+    if (!quickCache.has(k)) { const tr = await translationP; if (tr && tr.text) quickCache.set(k, tr.text); return { translation: tr && tr.text, lang }; }
+    return { translation: quickCache.get(k), lang };
+  }
   const [tr, entries] = await Promise.all([translationP, wiktionaryLookup(word).catch(() => [])]);
   const base = entries.map((e) => e.lemma).find((l) => l && l.toLowerCase() !== word.toLowerCase()) || (entries[0] && entries[0].lemma) || word;
   const [grammar] = await Promise.all([grammarLine(base), lang !== 'en' ? translateDefinitions(entries, lang) : null]);
@@ -548,7 +555,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         chrome.runtime.openOptionsPage();
         return { ok: true };
       case 'lookup':
-        return lookup(msg.word, msg.sentence);
+        return lookup(msg.word, msg.sentence, msg.quick);
       case 'save-word': {
         const { savedWords = [] } = await chrome.storage.local.get('savedWords');
         if (!savedWords.some((w) => w.word === msg.entry.word)) savedWords.unshift(msg.entry);

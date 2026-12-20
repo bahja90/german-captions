@@ -1194,7 +1194,12 @@
       box.removeEventListener('lostpointercapture', up);
       try { box.releasePointerCapture(id); } catch (_) { /* ignore */ }
       root.classList.remove('dc-dragging');
-      if (moved) { chrome.storage.sync.set({ capPos: settings.capPos }); setBadge('Caption position saved · double-click the card to reset', 2500); }
+      if (moved) {
+        // The button is let go over the video: don't let that count as a click (it would pause or play).
+        const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+        window.addEventListener('click', eat, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener('click', eat, true), 400);
+        chrome.storage.sync.set({ capPos: settings.capPos }); setBadge('Caption position saved · double-click the card to reset', 2500); }
     };
     window.addEventListener('pointermove', move, true);
     for (const t of ['pointerup', 'pointercancel']) window.addEventListener(t, up, true);
@@ -1394,7 +1399,7 @@
     if (!span || !settings.hoverPeek || popup) return;
     if (peekEl && peekEl.dcSpan === span) return;
     hidePeek();
-    peekT = setTimeout(() => showPeek(span), 350);
+    peekT = setTimeout(() => showPeek(span), 250);
   }
   function onPeekOut(e) {
     const span = e.target.closest('.dc-word');
@@ -1420,7 +1425,7 @@
     const me = peekEl;
     let res = peekCache.get(key);
     if (!res) {
-      res = await send({ type: 'lookup', word, sentence: span.parentElement ? span.parentElement.textContent : '' });
+      res = await send({ type: 'lookup', quick: true, word, sentence: span.parentElement ? span.parentElement.textContent : '' });
       if (res && (res.translation || res.grammar)) peekCache.set(key, res);
     }
     if (peekEl !== me) return;
