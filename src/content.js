@@ -1026,7 +1026,10 @@
     speakBtn.addEventListener('click', () => speak(sentence, 0.9));
     const thisPopup = popup;
 
-    const res = await send({ type: 'explain', sentence, context, model: settings.llmModel });
+    const res = await Promise.race([
+      send({ type: 'explain', sentence, context, model: settings.llmModel }),
+      new Promise((r) => setTimeout(() => r({ ok: false, error: 'Google’s free AI took too long. Press E to try again.' }), 70000)),
+    ]);
     if (popup !== thisPopup) return;
     body.textContent = '';
     if (!res || !res.ok) {

@@ -190,7 +190,12 @@ async function geminiText({ system, user, model }) {
   const models = [model, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'].filter((m, i, a) => a.indexOf(m) === i);
   let lastBusy = false;
   for (const m of models) {
-    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(m) + ':generateContent', {
+    // A model that hangs (it happens on busy free tiers) must not freeze the explainer: give each
+    // try 20 seconds, then move on to the next free model.
+    let r;
+    try {
+      r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(m) + ':generateContent', {
+      signal: AbortSignal.timeout(20000),
       method: 'POST',
       headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -198,7 +203,8 @@ async function geminiText({ system, user, model }) {
         contents: [{ role: 'user', parts: [{ text: user }] }],
         generationConfig: { temperature: 0, maxOutputTokens: 8192, responseMimeType: 'application/json' },
       }),
-    });
+      });
+    } catch (e) { lastBusy = true; continue; }
     if (r.ok) {
       const j = await r.json();
       const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [])
