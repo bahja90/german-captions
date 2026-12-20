@@ -498,7 +498,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     switch (msg.type) {
       case 'dev-check':
         devCheck();
-        return null;
+        return (await chrome.storage.session.get('devStamp')).devStamp || null;
       case 'translate-batch': {
         const { deeplKey } = await getKeys();
         const lang = await targetLang();

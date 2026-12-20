@@ -1448,7 +1448,11 @@
 
   // While Claude is developing the extension (unpacked install), the background page reloads the
   // extension when its files change; open video tabs ping it so that check keeps running.
-  setInterval(() => { if (chrome.runtime && chrome.runtime.id) send({ type: 'dev-check' }); }, 4000);
+  setInterval(async () => {
+    if (!(chrome.runtime && chrome.runtime.id)) return;
+    const stamp = await send({ type: 'dev-check' });
+    if (stamp) document.documentElement.dataset.dcBuild = stamp; // which build this tab runs, for testing
+  }, 4000);
 
   // ---------- Messaging ----------
   function send(msg) {
