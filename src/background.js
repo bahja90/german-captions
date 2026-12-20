@@ -277,8 +277,9 @@ async function cachedClaude(cacheKey, args) {
 // ---------- Wiktionary ----------
 const FORM_OF = /\b(form|inflection|participle|preterite|plural|singular|genitive|dative|accusative|nominative|comparative|superlative|imperative|subjunctive|diminutive) of\b/i;
 
+// Wiktionary definitions can carry inline <style> blocks (template CSS): drop those with their text.
 function stripHtml(html) {
-  return String(html || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+  return String(html || '').replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
 }
 
@@ -341,7 +342,7 @@ async function wiktionaryLookup(word) {
 const ARTICLE = { m: 'der', f: 'die', n: 'das' };
 
 function plainText(html) {
-  return String(html).replace(/<[^>]+>/g, '').replace(/&#160;|&nbsp;/g, ' ').replace(/&amp;/g, '&')
+  return String(html).replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, '').replace(/<[^>]+>/g, '').replace(/&#160;|&nbsp;/g, ' ').replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/\s+/g, ' ').trim();
 }
 
