@@ -32,7 +32,7 @@ async function start(streamId, key, silent) {
   const params = new URLSearchParams({
     model: 'nova-3', language: 'de', smart_format: 'true', punctuate: 'true',
     encoding: 'linear16', sample_rate: '16000', channels: '1',
-    interim_results: 'true', endpointing: '300', utterance_end_ms: '1000', diarize: 'true',
+    interim_results: 'true', no_delay: 'true', endpointing: '300', utterance_end_ms: '1000', diarize: 'true',
   });
   socket = new WebSocket('wss://api.deepgram.com/v1/listen?' + params, ['token', key]);
   socket.binaryType = 'arraybuffer';
@@ -42,7 +42,7 @@ async function start(streamId, key, silent) {
     t0 = 0;
     node.port.onmessage = (e) => {
       if (!socket || socket.readyState !== 1) return;
-      if (!t0) t0 = Date.now() - 100; // this block holds the last 100 ms of audio
+      if (!t0) t0 = Date.now() - 50; // this block holds the last 50 ms of audio
       socket.send(e.data);
     };
   };

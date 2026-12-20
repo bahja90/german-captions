@@ -502,7 +502,7 @@
   let interimBusy = false, interimLast = 0;
   async function translateInterim() {
     const now = Date.now();
-    if (interimBusy || now - interimLast < 500) return;
+    if (interimBusy || now - interimLast < 300) return;
     interimBusy = true; interimLast = now;
     const snap = state.live.interim.map((t) => t.text);
     try {
