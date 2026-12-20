@@ -180,9 +180,14 @@
     else if (m.type === 'play') { const p = player(); if (p) p.play(); }
   });
 
-  // Ads (Netflix's plan with ads): tell the overlay so it hides the captions meanwhile.
-  // Two signals: Netflix's ad markers on the page, and the video moving while the episode's
-  // own clock (the player API's current time) stands still.
+  // Ads (Netflix's plan with ads): ad breaks are spliced into the same video, so both the
+  // <video> clock and the player's getCurrentTime() include them. Only getSegmentTime() counts
+  // the episode itself (Netflix's own subtitles and seek() use it). We send the gap between the
+  // two clocks so captions follow the episode, and flag ads so the overlay hides meanwhile.
+  // Ad signals: Netflix's ad labels on the page, or the video moving while the episode clock stands still.
+  function episodeMs(p) {
+    try { return typeof p.getSegmentTime === 'function' ? p.getSegmentTime() : p.getCurrentTime(); } catch (_) { return null; }
+  }
   const AD_SEL = '.watch-video--ad-playing, .ad-badge, [data-uia="ad-badge"], [data-uia="ad-countdown"], ' +
     '[data-uia="ad-timer"], [data-uia="ad-banner"], [data-uia="ads-info-container"], [data-uia="ads-info-text"], [data-uia*="ad-break"]';
   function visible(el) {
@@ -192,8 +197,6 @@
     return cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) > 0.05;
   }
   let adOn = false, lastCt = null, lastVt = null, stuck = 0;
-  // If ads are spliced into the same video, the <video> clock runs ahead of the episode clock
-  // by the ads' length. Send that gap so captions follow the episode's own time.
   let offset = 0;
   const gaps = [];
   setInterval(() => {
@@ -202,8 +205,7 @@
     const v = document.querySelector('video');
     const p = player();
     if (v && p && !v.paused && !v.seeking) {
-      let ct = null;
-      try { ct = p.getCurrentTime(); } catch (_) { /* ignore */ }
+      const ct = episodeMs(p);
       if (ct != null && lastCt != null && lastVt != null) {
         const dv = v.currentTime - lastVt, dc = (ct - lastCt) / 1000;
         stuck = Math.abs(dv) > 0.15 && Math.abs(dc) < 0.01 ? stuck + 1 : 0;
@@ -213,8 +215,7 @@
     const on = dom || stuck >= 3;
     if (on !== adOn) { adOn = on; post({ type: 'ad', on }); gaps.length = 0; }
     if (v && p && !on && !v.seeking) {
-      let ct = null;
-      try { ct = p.getCurrentTime(); } catch (_) { /* ignore */ }
+      const ct = episodeMs(p);
       if (ct != null) {
         gaps.push(v.currentTime - ct / 1000);
         if (gaps.length > 5) gaps.shift();
