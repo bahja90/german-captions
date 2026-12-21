@@ -21,10 +21,26 @@ Shows German captions and English captions together on YouTube. Click any German
 
 ## Study tools
 
-Buttons at the top left of the video, plus keyboard shortcuts: **A** previous line, **D** next line, **S** repeat this line, **Z** slow speed (0.75×), **X** pause after each line, **V** transcript panel (every line, click a time to jump, click a word for its card). In a word card, 🔊 reads the word aloud with your computer's German voice, and the grammar line shows the article, genitive and plural (nouns) or the main verb forms.
+Buttons at the top left of the video, plus keyboard shortcuts: **A** previous line, **D** next line, **S** repeat this line, **Z** slow speed (0.75×), **X** pause after each line, **V** transcript panel, **T** German/translation/both, **B** save line, **G**/**H** timing (every line, click a time to jump, click a word for its card). In a word card, 🔊 reads the word aloud with your computer's German voice, and the grammar line shows the article, genitive and plural (nouns) or the main verb forms.
+
+## Smoother captions (v0.7)
+- **Status light** (top left of the video): green = on, grey = paused, yellow = loading or translating, red = Live listen, orange = the audio doesn't sound German. It shows words for a few seconds after a change, then shrinks to a dot; hover it to read it.
+- **T** switches between German + translation, German only and translation only (also the DE+EN button in the toolbar).
+- **G / H** move the captions a quarter second earlier / later if they're out of sync.
+- **B** saves the line on screen. Saved lines are on the review page (Saved lines tab), with a link back to that moment in the video.
+- **Hover** a German word for a quick meaning; click it for the full card.
+- **Size, height and background** are in the toolbar menu. You can also drag the caption card up or down; double-click it to put it back.
+- **Per show**: German / translation choice, translation language and timing nudge are remembered for each Netflix show or YouTube channel.
+- **Audio language changes** are noticed: switching Netflix (or a multi-audio YouTube video) to another audio language shows a note, and Live listen warns when a part doesn't sound German.
+- **Steady live captions**: in Live listen, a line waits (up to a second) for its translation so both appear together, and the card no longer jumps in width.
+
+## English or Arabic
+The translation can be **English or Arabic**. Switch it with **Translate into** in the toolbar menu (or Settings → Translation). Arabic changes the line under each German caption (shown right to left), the meaning in word cards (dictionary meanings are translated into Arabic; hover one to see the English original), the ✨ explainer (notes in Arabic), and Live listen. On Netflix the extension uses Netflix's own Arabic subtitles when the title has them, otherwise DeepL (if a key is set), free Google Translate, or your free Google AI key. On YouTube it uses YouTube's Arabic machine translation first, then upgrades it the same way.
 
 ## Netflix
 Open any title that has German subtitles (for example the German series *Dark*). Start playing; the extension asks Netflix for its German subtitle file and shows German + English with the same tools as on YouTube. If you reloaded the extension while Netflix was open, reload the Netflix tab once. You don't need to switch Netflix's own subtitles on; the extension hides them while it runs.
+
+**Dubbed shows (for example the anime *Ultraman*):** when you listen to a German dub of a show made in another language, Netflix's German subtitles are translated from the original script, not from the German dub, so they often say something different from the voices. If Netflix has German closed captions for the dub, the extension uses those (they match the audio). If not, it shows a note on the video: press **Alt+Shift+L** (⌥⇧L on Mac) or **🎤 Live listen** to caption what the German voices say (about half a second behind). Lines heard this way are saved, so rewinding or rewatching shows them exactly in sync. A label in the study toolbar says whether the captions match the audio. The shortcut can be changed at chrome://extensions/shortcuts.
 
 ## Word colours
 New words that are among the 2000 most common in German film and TV get a blue underline: learn those first. Words you're learning get a yellow highlight. Open a word card and choose New, Learning or Known, or Shift-click a word to mark it known. Saving a word with ☆ marks it as learning. In Settings you can say you already know the most common 100 to 2000 words. Frequency list: FrequencyWords by Hermit Dave (OpenSubtitles 2018), CC BY-SA 4.0.

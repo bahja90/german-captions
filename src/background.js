@@ -1,7 +1,19 @@
 // Service worker: translation (DeepL), dictionary lookups (Wiktionary),
 // saved words, and starting/stopping live speech-to-text.
 
-const SYNC_DEFAULTS = { enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', wordColors: true, knownTop: 0 };
+const SYNC_DEFAULTS = { targetLang: 'en', enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', wordColors: true, knownTop: 0 };
+
+// Translation language: German captions are translated into English or Arabic.
+const LANGS = {
+  en: { name: 'English', deepl: 'EN-US', google: 'en' },
+  ar: { name: 'Arabic', deepl: 'AR', google: 'ar' },
+};
+async function targetLang() {
+  const { targetLang: t = 'en' } = await chrome.storage.sync.get('targetLang');
+  return LANGS[t] ? t : 'en';
+}
+// Cache keys for English stay as they were, so existing caches keep working.
+function langKey(key, lang) { return key && lang !== 'en' ? key + ':' + lang : key; }
 
 async function getKeys() {
   const { deeplKey = '', deepgramKey = '' } = await chrome.storage.local.get(['deeplKey', 'deepgramKey']);
@@ -13,11 +25,11 @@ function deeplEndpoint(key) {
   return key.endsWith(':fx') ? 'https://api-free.deepl.com/v2/translate' : 'https://api.deepl.com/v2/translate';
 }
 
-async function deeplTranslate(texts, key, context) {
+async function deeplTranslate(texts, key, context, lang = 'en', source = 'DE') {
   const out = [];
   for (let i = 0; i < texts.length; i += 50) {
     const chunk = texts.slice(i, i + 50);
-    const body = { text: chunk, source_lang: 'DE', target_lang: 'EN-US' };
+    const body = { text: chunk, source_lang: source, target_lang: LANGS[lang].deepl };
     if (context) body.context = context;
     const r = await fetch(deeplEndpoint(key), {
       method: 'POST',
@@ -40,9 +52,9 @@ async function deeplTranslate(texts, key, context) {
 let googleBlockedUntil = 0;
 const GOOGLE_BLOCKED = 'Google Translate is pausing free requests from your network for a while';
 
-async function googlePost(text) {
+async function googlePost(text, lang = 'en', source = 'de') {
   if (Date.now() < googleBlockedUntil) throw new Error(GOOGLE_BLOCKED);
-  const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=de&tl=en&dt=t', {
+  const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=' + source + '&tl=' + LANGS[lang].google + '&dt=t', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded;charset=UTF-8' },
     body: 'q=' + encodeURIComponent(text),
@@ -56,10 +68,10 @@ async function googlePost(text) {
   return (j[0] || []).map((p) => p[0]).join('');
 }
 
-async function googleTranslateWord(word) { return googlePost(word); }
+async function googleTranslateWord(word, lang) { return googlePost(word, lang); }
 
 // Translate many lines: join them with newlines, ~3500 characters per request.
-async function googleMany(texts) {
+async function googleMany(texts, lang = 'en', source = 'de') {
   const out = new Array(texts.length).fill('');
   const chunks = [];
   let cur = [];
@@ -74,9 +86,9 @@ async function googleMany(texts) {
   let failures = 0, lastErr = null;
   for (const ch of chunks) {
     try {
-      const parts = (await googlePost(ch.map((x) => x.t).join('\n'))).split('\n');
+      const parts = (await googlePost(ch.map((x) => x.t).join('\n'), lang, source)).split('\n');
       if (parts.length === ch.length) ch.forEach((x, k) => { out[x.i] = parts[k].trim(); });
-      else for (const x of ch) out[x.i] = x.t ? await googlePost(x.t) : '';
+      else for (const x of ch) out[x.i] = x.t ? await googlePost(x.t, lang, source) : '';
     } catch (e) {
       failures++; lastErr = e;
       if (e.message === GOOGLE_BLOCKED) break;
@@ -87,17 +99,21 @@ async function googleMany(texts) {
 }
 
 // Subtitle translation with the free Gemini key: 80 lines per request, answered as a JSON list.
-const TRANSLATE_PROMPT = 'You translate German film and TV subtitles into natural, idiomatic English subtitles. ' +
-  'You get a JSON array of German lines in order. Use the neighbouring lines for context, but translate each line on its own. ' +
-  'Reply with JSON only: {"t": [...]} with exactly one English string per input line, in the same order.';
+const LLM_LANG = { en: 'natural, idiomatic English', ar: 'natural Arabic (clear Modern Standard Arabic, as in professional Arabic subtitles)' };
+function translatePrompt(lang, from = 'German') {
+  const name = LANGS[lang].name;
+  return 'You translate ' + from + ' film and TV subtitles into ' + LLM_LANG[lang] + ' subtitles. ' +
+    'You get a JSON array of ' + from + ' lines in order. Use the neighbouring lines for context, but translate each line on its own. ' +
+    'Reply with JSON only: {"t": [...]} with exactly one ' + name + ' string per input line, in the same order.';
+}
 
-async function llmTranslate(texts) {
+async function llmTranslate(texts, lang = 'en', from = 'German') {
   const model = await pickModel('gemini-3.5-flash-lite');
   if (!model) throw new Error('no-key');
   const out = [];
   for (let i = 0; i < texts.length; i += 80) {
     const part = texts.slice(i, i + 80);
-    const raw = await llmText({ system: TRANSLATE_PROMPT, user: JSON.stringify(part), model });
+    const raw = await llmText({ system: translatePrompt(lang, from), user: JSON.stringify(part), model });
     const m = raw.match(/\{[\s\S]*\}/);
     const t = (JSON.parse(m ? m[0] : raw).t || []).map((x) => String(x || ''));
     if (t.length !== part.length) throw new Error('translation came back with the wrong number of lines');
@@ -107,12 +123,12 @@ async function llmTranslate(texts) {
 }
 
 // Per-video translation cache so rewatching costs nothing.
-async function cachedBatch(cacheKey, texts, key) {
+async function cachedBatch(cacheKey, texts, key, lang) {
   if (cacheKey) {
     const hit = (await chrome.storage.local.get(cacheKey))[cacheKey];
     if (hit && hit.n === texts.length && hit.first === texts[0]) return hit.t;
   }
-  const t = await deeplTranslate(texts, key);
+  const t = await deeplTranslate(texts, key, null, lang);
   if (cacheKey) {
     await chrome.storage.local.set({ [cacheKey]: { n: texts.length, first: texts[0], t, at: Date.now() } });
     pruneCache();
@@ -174,7 +190,12 @@ async function geminiText({ system, user, model }) {
   const models = [model, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'].filter((m, i, a) => a.indexOf(m) === i);
   let lastBusy = false;
   for (const m of models) {
-    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(m) + ':generateContent', {
+    // A model that hangs (it happens on busy free tiers) must not freeze the explainer: give each
+    // try 12 seconds, then move on to the next free model.
+    let r;
+    try {
+      r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(m) + ':generateContent', {
+      signal: AbortSignal.timeout(12000),
       method: 'POST',
       headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -182,7 +203,8 @@ async function geminiText({ system, user, model }) {
         contents: [{ role: 'user', parts: [{ text: user }] }],
         generationConfig: { temperature: 0, maxOutputTokens: 8192, responseMimeType: 'application/json' },
       }),
-    });
+      });
+    } catch (e) { lastBusy = true; continue; }
     if (r.ok) {
       const j = await r.json();
       const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [])
@@ -220,13 +242,25 @@ function hashText(t) {
   return (h >>> 0).toString(36) + t.length;
 }
 
-const EXPLAIN_PROMPT = `You are a friendly German teacher helping an English speaker who is learning German by watching videos.
+const EXPLAIN_PROMPT_EN = `You are a friendly German teacher helping an English speaker who is learning German by watching videos.
 Explain the German sentence you are given. Reply with JSON only, in this exact shape:
 {"translation":"natural English translation",
  "literal":"word-for-word English, only if it differs a lot from the natural one, else empty",
  "phrases":[{"de":"idiom, slang or fixed expression as it appears","en":"meaning","note":"short usage note (register, when people say it)"}],
  "grammar":[{"point":"short name, e.g. Perfekt with sein","note":"one or two plain sentences on how it works in this sentence"}],
  "words":[{"de":"tricky word","en":"meaning in this sentence"}]}
+Rules: keep every note short and concrete. At most 3 phrases, 3 grammar points and 4 words. Use empty arrays when nothing fits.
+Speech-recognition captions may lack punctuation or contain small errors; explain the most likely intended sentence and do not comment on the errors.`;
+
+// Same shape for Arabic speakers: German stays German, everything explained is in Arabic.
+const EXPLAIN_PROMPT_AR = `You are a friendly German teacher helping an Arabic speaker who is learning German by watching videos.
+Explain the German sentence you are given. Write every explanation in clear Modern Standard Arabic; keep German words and phrases in German.
+Reply with JSON only, in this exact shape:
+{"translation":"natural Arabic translation",
+ "literal":"word-for-word Arabic, only if it differs a lot from the natural one, else empty",
+ "phrases":[{"de":"idiom, slang or fixed expression as it appears","en":"its meaning in Arabic","note":"short usage note in Arabic (register, when people say it)"}],
+ "grammar":[{"point":"short name in Arabic, with the German term in brackets, e.g. الماضي التام (Perfekt mit sein)","note":"one or two plain sentences in Arabic on how it works in this sentence"}],
+ "words":[{"de":"tricky word","en":"its meaning in Arabic in this sentence"}]}
 Rules: keep every note short and concrete. At most 3 phrases, 3 grammar points and 4 words. Use empty arrays when nothing fits.
 Speech-recognition captions may lack punctuation or contain small errors; explain the most likely intended sentence and do not comment on the errors.`;
 
@@ -243,8 +277,9 @@ async function cachedClaude(cacheKey, args) {
 // ---------- Wiktionary ----------
 const FORM_OF = /\b(form|inflection|participle|preterite|plural|singular|genitive|dative|accusative|nominative|comparative|superlative|imperative|subjunctive|diminutive) of\b/i;
 
+// Wiktionary definitions can carry inline <style> blocks (template CSS): drop those with their text.
 function stripHtml(html) {
-  return String(html || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+  return String(html || '').replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
 }
 
@@ -307,7 +342,7 @@ async function wiktionaryLookup(word) {
 const ARTICLE = { m: 'der', f: 'die', n: 'das' };
 
 function plainText(html) {
-  return String(html).replace(/<[^>]+>/g, '').replace(/&#160;|&nbsp;/g, ' ').replace(/&amp;/g, '&')
+  return String(html).replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, '').replace(/<[^>]+>/g, '').replace(/&#160;|&nbsp;/g, ' ').replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/\s+/g, ' ').trim();
 }
 
@@ -330,6 +365,9 @@ async function grammarLine(word) {
       const detail = (g[3] || '').replace(/genitive/g, 'gen.').replace(/plural/g, 'pl.').replace(/,\s*/g, ' · ');
       return (ARTICLE[g[2]] + ' ' + g[1] + (detail ? ' · ' + detail : '')).slice(0, 140);
     }
+    // An inflected form's page ("strong nominative masculine singular of stolz") has no useful
+    // grammar line of its own: show nothing rather than the inflection label.
+    if (/\b(nominative|accusative|dative|genitive|strong|weak|mixed)\b[^()]*\b(masculine|feminine|neuter|singular|plural)\b/i.test(t) && !/\(/.test(t.split(' ')[1] || '(')) return '';
     const v = t.match(/^(\S+)\s*\((.*)\)/); // verbs and adjectives
     if (v) return (v[1] + ' · ' + v[2].replace(/third-person singular present/g, 'er/sie/es').replace(/past tense/g, 'Prät.').replace(/past participle/g, 'Part. II')
       .replace(/auxiliary/g, 'Hilfsverb').replace(/comparative/g, 'Komp.').replace(/superlative/g, 'Sup.').replace(/,\s*/g, ' · ')).slice(0, 160);
@@ -337,18 +375,49 @@ async function grammarLine(word) {
   } catch (_) { return ''; }
 }
 
-async function lookup(word, sentence) {
+const quickCache = new Map();
+async function lookup(word, sentence, quick) {
   const { deeplKey } = await getKeys();
+  const lang = await targetLang();
   const translationP = (async () => {
     if (deeplKey) {
-      try { return { text: (await deeplTranslate([word], deeplKey, sentence))[0], source: 'DeepL' }; } catch (_) { /* fall through */ }
+      try { return { text: (await deeplTranslate([word], deeplKey, sentence, lang))[0], source: 'DeepL' }; } catch (_) { /* fall through */ }
     }
-    try { return { text: await googleTranslateWord(word), source: 'Google' }; } catch (_) { return null; }
+    try { return { text: await googleTranslateWord(word, lang), source: 'Google' }; } catch (_) { /* fall through */ }
+    // Google blocked: the free Google AI key can still translate one word.
+    try { return { text: (await llmTranslate([word], lang))[0], source: 'Google AI' }; } catch (_) { return null; }
   })();
+  // Hover card: only the meaning, as fast as possible (cached per word and language).
+  if (quick) {
+    const k = lang + '|' + word.toLowerCase();
+    if (!quickCache.has(k)) { const tr = await translationP; if (tr && tr.text) quickCache.set(k, tr.text); return { translation: tr && tr.text, lang }; }
+    return { translation: quickCache.get(k), lang };
+  }
   const [tr, entries] = await Promise.all([translationP, wiktionaryLookup(word).catch(() => [])]);
   const base = entries.map((e) => e.lemma).find((l) => l && l.toLowerCase() !== word.toLowerCase()) || (entries[0] && entries[0].lemma) || word;
-  const grammar = await grammarLine(base);
-  return { translation: tr && tr.text, translationSource: tr && tr.source, entries, grammar };
+  const [grammar] = await Promise.all([grammarLine(base), lang !== 'en' ? translateDefinitions(entries, lang) : null]);
+  return { translation: tr && tr.text, translationSource: tr && tr.source, entries, grammar, lang };
+}
+
+// The dictionary (Wiktionary) is in English. For other languages, translate the meanings and
+// keep the English original next to each one (shown on hover) in case the translation is off.
+const defCache = new Map();
+async function translateDefinitions(entries, lang) {
+  const all = entries.flatMap((e) => e.definitions);
+  const todo = [...new Set(all.filter((d) => !defCache.has(lang + '|' + d)))];
+  if (todo.length) {
+    const { deeplKey } = await getKeys();
+    let t = null;
+    if (deeplKey) { try { t = await deeplTranslate(todo, deeplKey, null, lang, 'EN'); } catch (_) { t = null; } }
+    if (!t) { try { t = await googleMany(todo, lang, 'en'); } catch (_) { t = null; } }
+    if (!t || !t.every(Boolean)) { try { t = await llmTranslate(todo, lang, 'English dictionary'); } catch (_) { /* keep English */ } }
+    if (t) todo.forEach((d, i) => { if (t[i]) defCache.set(lang + '|' + d, t[i]); });
+    if (defCache.size > 3000) defCache.clear();
+  }
+  for (const e of entries) {
+    e.original = e.definitions;
+    e.definitions = e.definitions.map((d) => defCache.get(lang + '|' + d) || d);
+  }
 }
 
 // ---------- Live speech-to-text ----------
@@ -385,36 +454,109 @@ async function stopLive() {
   return { ok: true };
 }
 
+// Keyboard shortcut (Alt+Shift+L): start or stop Live listen on the current tab. A shortcut
+// counts as the user invoking the extension, so tab capture is allowed without the menu.
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command !== 'toggle-live' || !tab || tab.id == null) return;
+  if (liveTabId === null) liveTabId = (await chrome.storage.session.get('liveTabId')).liveTabId ?? null;
+  if (liveTabId === tab.id) { await stopLive(); return; }
+  try {
+    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    const r = await startLive(tab.id, streamId);
+    if (!r.ok) chrome.tabs.sendMessage(tab.id, { type: 'live-error', message: r.error }).catch(() => {});
+  } catch (e) {
+    chrome.tabs.sendMessage(tab.id, { type: 'live-error', message: 'Could not capture this tab: ' + (e && e.message || e) }).catch(() => {});
+  }
+});
+
+// ---------- Developer auto-reload ----------
+// Only for an unpacked install (the one Claude updates on Mohamed's Mac): when dev-stamp.txt
+// changes on disk, reload the extension, then reload open YouTube and Netflix video tabs so they
+// run the new version. Store installs never do this.
+let devBusy = false;
+async function devCheck() {
+  if (devBusy) return;
+  devBusy = true;
+  try {
+    const self = await chrome.management.getSelf();
+    if (self.installType !== 'development') return;
+    const r = await fetch(chrome.runtime.getURL('dev-stamp.txt'), { cache: 'no-store' });
+    if (!r.ok) return;
+    const stamp = (await r.text()).trim();
+    const { devStamp } = await chrome.storage.session.get('devStamp');
+    if (!devStamp) { await chrome.storage.session.set({ devStamp: stamp }); return; }
+    if (devStamp !== stamp) {
+      await chrome.storage.local.set({ devReloadTabs: true });
+      chrome.runtime.reload();
+    }
+  } catch (_) { /* file missing or not readable: nothing to do */ } finally { devBusy = false; }
+}
+chrome.runtime.onInstalled.addListener(async () => {
+  const { devReloadTabs } = await chrome.storage.local.get('devReloadTabs');
+  if (!devReloadTabs) return;
+  await chrome.storage.local.remove('devReloadTabs');
+  const tabs = await chrome.tabs.query({ url: ['https://www.youtube.com/watch*', 'https://www.netflix.com/watch/*'] });
+  for (const t of tabs) chrome.tabs.reload(t.id).catch(() => {});
+  // Video tabs on other sites where the overlay was loaded.
+  const { devTabs = [] } = await chrome.storage.local.get('devTabs');
+  await chrome.storage.local.remove('devTabs');
+  for (const d of devTabs) {
+    // Only if the tab still shows the same site.
+    chrome.tabs.get(d.id).then((t) => { if (t && t.url && new URL(t.url).host === d.host) chrome.tabs.reload(d.id); }).catch(() => {});
+  }
+});
+chrome.alarms && chrome.alarms.create('dev-check', { periodInMinutes: 0.5 });
+chrome.alarms && chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'dev-check') devCheck(); });
+
 // ---------- Message router ----------
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.target === 'offscreen') return false;
   (async () => {
     switch (msg.type) {
+      case 'generic-inject': {
+        // src/boot.js saw a real video on a site without its own script: load the overlay in that frame.
+        if (!sender.tab || sender.tab.id == null) return false;
+        const target = { tabId: sender.tab.id, frameIds: [sender.frameId || 0] };
+        try {
+          await chrome.scripting.insertCSS({ target, files: ['src/overlay.css', 'src/generic.css'] });
+          await chrome.scripting.executeScript({ target, files: ['src/captions.js', 'src/freq-de.js', 'src/content.js'] });
+          const { devTabs = [] } = await chrome.storage.local.get('devTabs');
+          let host = '';
+          try { host = new URL(sender.tab.url).host; } catch (_) { /* ignore */ }
+          const list = devTabs.filter((d) => d.id !== sender.tab.id).concat({ id: sender.tab.id, host }).slice(-20);
+          await chrome.storage.local.set({ devTabs: list });
+          return true;
+        } catch (e) { return false; }
+      }
+      case 'dev-check':
+        devCheck();
+        return (await chrome.storage.session.get('devStamp')).devStamp || null;
       case 'translate-batch': {
         const { deeplKey } = await getKeys();
+        const lang = await targetLang();
         // Interim (still changing) text uses the free translator so it doesn't burn DeepL quota.
         if (msg.free) {
-          try { return { ok: true, source: 'google', translations: await googleMany(msg.texts) }; }
+          try { return { ok: true, source: 'google', lang, translations: await googleMany(msg.texts, lang) }; }
           catch (e) { return { ok: false, error: e.message }; }
         }
         if (!deeplKey) {
           if (!msg.allowFallback) return { ok: false, error: 'no-key' };
-          const cacheKey = msg.cacheKey && 'g' + msg.cacheKey;
+          const cacheKey = langKey(msg.cacheKey && 'g' + msg.cacheKey, lang);
           if (cacheKey) {
             const hit = (await chrome.storage.local.get(cacheKey))[cacheKey];
-            if (hit && hit.n === msg.texts.length && hit.first === msg.texts[0]) return { ok: true, source: 'google', translations: hit.t };
+            if (hit && hit.n === msg.texts.length && hit.first === msg.texts[0]) return { ok: true, source: 'google', lang, translations: hit.t };
           }
           let t = null, source = 'google', err = null;
-          try { t = await googleMany(msg.texts); } catch (e) { err = e; }
+          try { t = await googleMany(msg.texts, lang); } catch (e) { err = e; }
           // Google blocked or failed: use the free Google AI (Gemini) key if there is one.
           if (!t) {
-            try { t = await llmTranslate(msg.texts); source = 'gemini'; } catch (e) { if (e.message !== 'no-key') err = new Error(err.message + '; Google AI: ' + e.message); }
+            try { t = await llmTranslate(msg.texts, lang); source = 'gemini'; } catch (e) { if (e.message !== 'no-key') err = new Error(err.message + '; Google AI: ' + e.message); }
           }
           if (!t) return { ok: false, error: err.message };
           if (cacheKey && t.every(Boolean)) { await chrome.storage.local.set({ [cacheKey]: { n: msg.texts.length, first: msg.texts[0], t, at: Date.now() } }); }
-          return { ok: true, source, translations: t };
+          return { ok: true, source, lang, translations: t };
         }
-        try { return { ok: true, source: 'deepl', translations: await cachedBatch(msg.cacheKey, msg.texts, deeplKey) }; }
+        try { return { ok: true, source: 'deepl', lang, translations: await cachedBatch(langKey(msg.cacheKey, lang), msg.texts, deeplKey, lang) }; }
         catch (e) { return { ok: false, error: e.message }; }
       }
       case 'llm-turns': {
@@ -431,9 +573,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         if (!model) return { ok: false, error: 'no-key' };
         const sentence = String(msg.sentence || '').trim().slice(0, 600);
         if (!sentence) return { ok: false, error: 'empty' };
+        const lang = await targetLang();
         const user = 'Sentence: ' + sentence + (msg.context ? '\nSurrounding lines (for context only): ' + String(msg.context).slice(0, 600) : '');
         try {
-          const text = await cachedClaude('x:' + hashText(sentence), { system: EXPLAIN_PROMPT, user, model });
+          const text = await cachedClaude(langKey('x:' + hashText(sentence), lang), { system: lang === 'ar' ? EXPLAIN_PROMPT_AR : EXPLAIN_PROMPT_EN, user, model });
           const m = text.match(/\{[\s\S]*\}/);
           return { ok: true, data: JSON.parse(m ? m[0] : text) };
         } catch (e) { return { ok: false, error: e.message }; }
@@ -443,8 +586,25 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'open-options':
         chrome.runtime.openOptionsPage();
         return { ok: true };
+      case 'quick-words': {
+        // Meanings of every word in a caption line at once, so hovering a word is instant.
+        const lang = await targetLang();
+        const { deeplKey } = await getKeys();
+        const words = [...new Set(msg.words)].filter((w) => !quickCache.has(lang + '|' + w.toLowerCase()));
+        let err = null;
+        if (words.length) {
+          let out = null;
+          if (deeplKey) { try { out = await deeplTranslate(words, deeplKey, msg.sentence, lang); } catch (_) { /* next */ } }
+          if (!out) { try { out = await googleMany(words, lang); } catch (e) { err = e.message; } }
+          if (!out || out.every((t) => !t)) { try { out = await llmTranslate(words, lang); } catch (e) { err = e.message; } }
+          if (out) words.forEach((w, i) => { if (out[i]) quickCache.set(lang + '|' + w.toLowerCase(), out[i]); });
+        }
+        const map = {};
+        for (const w of msg.words) { const t = quickCache.get(lang + '|' + w.toLowerCase()); if (t) map[w.toLowerCase()] = t; }
+        return { ok: true, lang, map, error: err };
+      }
       case 'lookup':
-        return lookup(msg.word, msg.sentence);
+        return lookup(msg.word, msg.sentence, msg.quick);
       case 'save-word': {
         const { savedWords = [] } = await chrome.storage.local.get('savedWords');
         if (!savedWords.some((w) => w.word === msg.entry.word)) savedWords.unshift(msg.entry);
@@ -462,7 +622,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       // From the offscreen document:
       case 'asr-result': {
         if (liveTabId === null) liveTabId = (await chrome.storage.session.get('liveTabId')).liveTabId ?? null;
-        if (liveTabId !== null) chrome.tabs.sendMessage(liveTabId, { type: 'asr', transcript: msg.transcript, isFinal: msg.isFinal, words: msg.words }).catch(() => {});
+        if (liveTabId !== null) chrome.tabs.sendMessage(liveTabId, { type: 'asr', transcript: msg.transcript, isFinal: msg.isFinal, words: msg.words, confidence: msg.confidence }).catch(() => {});
         return null;
       }
       case 'asr-error': {

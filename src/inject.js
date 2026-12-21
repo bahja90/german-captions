@@ -83,6 +83,7 @@
 
   let loading = null;
   let loadedFor = null;
+  let target = 'en'; // translation language chosen in the extension (en | ar)
 
   async function load(force) {
     const videoId = currentUrlVideoId();
@@ -141,14 +142,15 @@
       deUrl.searchParams.delete('tlang');
       if (track.kind) deUrl.searchParams.set('kind', track.kind); else deUrl.searchParams.delete('kind');
       const enUrl = new URL(deUrl.toString());
-      enUrl.searchParams.set('tlang', 'en');
+      const lang = target;
+      enUrl.searchParams.set('tlang', lang);
 
       const [de, en] = await Promise.all([
         fetchJson(deUrl),
         fetchJson(enUrl).catch(() => null),
       ]);
       loadedFor = videoId;
-      post({ type: 'captions', videoId, isAuto: track.kind === 'asr', de, en });
+      post({ type: 'captions', videoId, isAuto: track.kind === 'asr', de, en, lang });
     } catch (e) {
       post({ type: 'error', videoId, message: String(e && e.message || e) });
     } finally {
@@ -160,7 +162,26 @@
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || ev.data.source !== FROM_CONTENT) return;
     if (ev.data.type === 'reload') load(true);
+    else if (ev.data.type === 'config' && ev.data.lang && ev.data.lang !== target) { target = ev.data.lang; if (loadedFor) load(true); }
   });
+  // Which show (channel) this is and which audio track plays, for per-show settings and for
+  // noticing a switch to another audio language on videos with several audio tracks.
+  setInterval(() => {
+    try {
+      const p = document.getElementById('movie_player');
+      if (!p || !p.getVideoData) return;
+      const d = p.getVideoData() || {};
+      if (!d.video_id) return;
+      let audioLang = null;
+      const all = p.getAvailableAudioTracks ? p.getAvailableAudioTracks() || [] : [];
+      if (all.length > 1 && p.getAudioTrack) {
+        const a = p.getAudioTrack();
+        const id = a && (a.id || (a.getId && a.getId()) || '');
+        audioLang = String(id || '').split('.')[0].toLowerCase() || null;
+      }
+      post({ type: 'meta', videoId: d.video_id, show: d.author || '', audioLang });
+    } catch (_) { /* ignore */ }
+  }, 2000);
   // Safety net for navigations that don't fire the event.
   setInterval(() => {
     const id = currentUrlVideoId();

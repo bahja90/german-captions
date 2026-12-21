@@ -1,10 +1,10 @@
-// Collects microphone/tab audio into 100 ms blocks of 16-bit PCM for Deepgram.
+// Collects microphone/tab audio into 50 ms blocks of 16-bit PCM for Deepgram.
 // Raw PCM reaches the speech service faster than a compressed container (webm/opus),
 // which buffers before it can be decoded.
 class PcmSender extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.buf = new Float32Array(1600); // 100 ms at 16 kHz
+    this.buf = new Float32Array(800); // 50 ms at 16 kHz (smaller blocks reach Deepgram sooner)
     this.n = 0;
   }
   process(inputs) {

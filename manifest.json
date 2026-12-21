@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Dual Captions: German + English",
+  "name": "Dual Captions: German + English / Arabic",
   "short_name": "Dual Captions",
-  "version": "0.4.0",
-  "description": "Shows German and English captions together on YouTube and Netflix. Click any German word to see its English meaning.",
+  "version": "0.8.0",
+  "description": "German captions with an English or Arabic translation on any video site: YouTube, Netflix, Disney+, Prime Video, Hulu, Crunchyroll and more. Click any German word to see its meaning.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -14,6 +14,14 @@
     "default_title": "Dual Captions"
   },
   "options_page": "src/options.html",
+  "commands": {
+    "toggle-live": {
+      "suggested_key": {
+        "default": "Alt+Shift+L"
+      },
+      "description": "Start or stop Live listen (captions from the audio)"
+    }
+  },
   "background": {
     "service_worker": "src/background.js"
   },
@@ -21,7 +29,10 @@
     "storage",
     "tabCapture",
     "offscreen",
-    "activeTab"
+    "activeTab",
+    "unlimitedStorage",
+    "alarms",
+    "scripting"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
@@ -31,7 +42,8 @@
     "https://en.wiktionary.org/*",
     "https://translate.googleapis.com/*",
     "https://api.anthropic.com/*",
-    "https://generativelanguage.googleapis.com/*"
+    "https://generativelanguage.googleapis.com/*",
+    "<all_urls>"
   ],
   "content_scripts": [
     {
@@ -68,6 +80,37 @@
         "src/overlay.css"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "exclude_matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://www.netflix.com/*"
+      ],
+      "js": [
+        "src/universal-inject.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "exclude_matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://www.netflix.com/*"
+      ],
+      "js": [
+        "src/boot.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ]
 }

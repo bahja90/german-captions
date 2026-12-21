@@ -1,6 +1,9 @@
 // Offscreen document: captures the tab's audio, keeps it audible, and streams
 // it to Deepgram for live German speech-to-text.
 let stream = null, playCtx = null, capCtx = null, node = null, socket = null, stopping = false;
+// Wall-clock time (ms) of the first audio sent to Deepgram: Deepgram's word times count from
+// there, so word time + t0 = when it was heard. The page maps that to a video time.
+let t0 = 0;
 
 function report(type, data) {
   chrome.runtime.sendMessage({ type, ...data }).catch(() => {});
@@ -26,22 +29,28 @@ async function start(streamId, key) {
   const params = new URLSearchParams({
     model: 'nova-3', language: 'de', smart_format: 'true', punctuate: 'true',
     encoding: 'linear16', sample_rate: '16000', channels: '1',
-    interim_results: 'true', endpointing: '300', utterance_end_ms: '1000', diarize: 'true',
+    interim_results: 'true', no_delay: 'true', endpointing: '300', utterance_end_ms: '1000', diarize: 'true',
   });
   socket = new WebSocket('wss://api.deepgram.com/v1/listen?' + params, ['token', key]);
   socket.binaryType = 'arraybuffer';
   let opened = false;
   socket.onopen = () => {
     opened = true;
-    node.port.onmessage = (e) => { if (socket && socket.readyState === 1) socket.send(e.data); };
+    t0 = 0;
+    node.port.onmessage = (e) => {
+      if (!socket || socket.readyState !== 1) return;
+      if (!t0) t0 = Date.now() - 50; // this block holds the last 50 ms of audio
+      socket.send(e.data);
+    };
   };
   socket.onmessage = (ev) => {
     let j; try { j = JSON.parse(ev.data); } catch (_) { return; }
     if (j.type !== 'Results') return;
     const alt = j.channel && j.channel.alternatives && j.channel.alternatives[0];
     if (!alt) return;
-    const words = (alt.words || []).map((w) => ({ w: w.punctuated_word || w.word, s: w.speaker == null ? 0 : w.speaker }));
-    report('asr-result', { transcript: alt.transcript || '', isFinal: !!j.is_final, words });
+    const words = (alt.words || []).map((w) => ({ w: w.punctuated_word || w.word, s: w.speaker == null ? 0 : w.speaker,
+      a: Math.round(t0 + w.start * 1000), b: Math.round(t0 + w.end * 1000) }));
+    report('asr-result', { transcript: alt.transcript || '', isFinal: !!j.is_final, words, confidence: alt.confidence });
   };
   socket.onerror = () => {};
   socket.onclose = (ev) => {
