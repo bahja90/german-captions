@@ -483,14 +483,14 @@
   function startSmart(videoId, json, rawCues) {
     const lines = DC.asrLineList(json);
     if (!lines.length) return;
-    state.smart = { videoId, lines, rawCues, chunks: [], busy: false, noKey: false, failed: 0, model: settings.llmModel };
-    const n = Math.ceil(lines.length / CHUNK_LINES);
-    for (let k = 0; k < n; k++) state.smart.chunks.push({ status: 'idle', units: null, turns: null });
+    const bounds = DC.chunkBounds(lines, CHUNK_LINES);
+    state.smart = { videoId, lines, rawCues, bounds, chunks: [], busy: false, noKey: false, failed: 0, model: settings.llmModel };
+    for (let k = 0; k < bounds.length - 1; k++) state.smart.chunks.push({ status: 'idle', units: null, turns: null });
     pumpSmart();
   }
 
   function chunkRange(sm, k) {
-    const from = k * CHUNK_LINES, to = Math.min(sm.lines.length, from + CHUNK_LINES);
+    const from = sm.bounds[k], to = sm.bounds[k + 1];
     const t0 = k === 0 ? 0 : sm.lines[from][0].start - 0.1;
     const t1 = to >= sm.lines.length ? Infinity : sm.lines[to][0].start - 0.1;
     return { from, to, t0, t1 };

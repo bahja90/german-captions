@@ -172,9 +172,27 @@
     return String(w).toLowerCase().replace(/ß/g, 'ss').replace(/[^\p{L}\p{N}]+/gu, '');
   }
 
+  // Same word, allowing the small fixes the model makes to recognition errors
+  // ("totf" → "tot", "aufus" → "auf", "mehalten" → "festhalten" doesn't count).
+  function sameWord(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const short = a.length <= b.length ? a : b, long = a.length <= b.length ? b : a;
+    if (short.length >= 3 && long.startsWith(short) && long.length - short.length <= 2) return true;
+    if (short.length < 4 || long.length - short.length > 1) return false;
+    // One letter changed, added or removed.
+    let i = 0;
+    while (i < short.length && short[i] === long[i]) i++;
+    const restS = short.slice(i + (short.length === long.length ? 1 : 0));
+    return restS === long.slice(i + 1);
+  }
+
   // Put the model's words back on the video's timeline. The model may change a word or
-  // drop one, so words are matched with a longest-common-subsequence and the rest are
-  // spread evenly between the neighbours that did match.
+  // drop one, so words are matched with a longest-common-subsequence (allowing small
+  // spelling fixes). A word that still doesn't match stays next to its matched neighbour
+  // in the same turn: right after the word before it, or just before the word after it at
+  // the start of a turn. (Spreading them evenly over a long pause put the last word of a
+  // sentence seconds later, on its own.)
   function alignTurns(words, turns) {
     const out = [];
     turns.forEach((t, ti) => { for (const w of t.t.split(' ').filter(Boolean)) out.push({ text: w, spk: t.s, turn: ti }); });
@@ -184,29 +202,57 @@
     const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
     for (let i = n - 1; i >= 0; i--) {
       for (let j = m - 1; j >= 0; j--) {
-        dp[i][j] = a[i] && a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+        dp[i][j] = sameWord(a[i], b[j]) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
       }
     }
     const time = new Array(m).fill(null);
     let i = 0, j = 0;
     while (i < n && j < m) {
-      if (a[i] && a[i] === b[j]) { time[j] = words[i].start; i++; j++; }
+      if (sameWord(a[i], b[j]) && dp[i][j] === dp[i + 1][j + 1] + 1) { time[j] = words[i].start; i++; j++; }
       else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
       else j++;
     }
-    // Interpolate the unmatched words.
+    const STEP = 0.25; // about one short word
     let k = 0;
     while (k < m) {
       if (time[k] != null) { k++; continue; }
       let e = k;
       while (e < m && time[e] == null) e++;
-      const t0 = k > 0 ? time[k - 1] : (e < m ? time[e] - 0.3 * (e - k) : words.length ? words[0].start : 0);
-      const t1 = e < m ? time[e] : t0 + 0.3 * (e - k + 1);
-      for (let x = k; x < e; x++) time[x] = t0 + ((t1 - t0) * (x - k + 1)) / (e - k + 1);
+      const before = k > 0 ? time[k - 1] : null;
+      const after = e < m ? time[e] : null;
+      for (let x = k; x < e; x++) {
+        const sameTurnAsBefore = before != null && out[x].turn === out[k - 1].turn;
+        let t;
+        if (sameTurnAsBefore || after == null) t = (before != null ? before : (words.length ? words[0].start : 0)) + STEP * (x - k + 1);
+        else t = after - STEP * (e - x);
+        if (after != null) t = Math.min(t, after);
+        if (before != null) t = Math.max(t, before);
+        time[x] = t;
+      }
       k = e;
     }
     out.forEach((w, x) => { w.start = Math.max(time[x], x > 0 ? out[x - 1].start : 0); });
     return out;
+  }
+
+  // Where to cut the transcript into chunks for the model: about every 40 lines, but at the
+  // longest pause nearby, so a sentence isn't split between two chunks (the model would end
+  // the first part with a full stop and the last words would show up on their own).
+  function chunkBounds(lines, size = 40, spread = 10) {
+    const bounds = [0];
+    let s = 0;
+    while (lines.length - s > size + spread) {
+      let best = s + size, bestGap = -1;
+      for (let e = s + size - spread; e <= s + size + spread; e++) {
+        const prev = lines[e - 1];
+        const gap = lines[e][0].start - prev[prev.length - 1].start;
+        if (gap > bestGap) { bestGap = gap; best = e; }
+      }
+      bounds.push(best);
+      s = best;
+    }
+    bounds.push(lines.length);
+    return bounds;
   }
 
   // Cut the aligned words into caption-sized units: never across a speaker change,
@@ -361,7 +407,7 @@
     return vttTime(v.replace(/[.,](\d+)$/, '.$1'));
   }
 
-  const api = { vttToEvents, ttmlTime, decodeEntities, cleanText, splitSpeakers, asrCues, asrLineList, buildChunkPrompt, parseTurns, alignTurns, unitsFromAligned, normToken, SYSTEM_PROMPT, manualCues, asrWords, groupWords, cuesFromJson3, alignEnglish, findCue, normalizeWord, tokenize };
+  const api = { vttToEvents, ttmlTime, decodeEntities, cleanText, splitSpeakers, asrCues, asrLineList, buildChunkPrompt, parseTurns, alignTurns, chunkBounds, sameWord, unitsFromAligned, normToken, SYSTEM_PROMPT, manualCues, asrWords, groupWords, cuesFromJson3, alignEnglish, findCue, normalizeWord, tokenize };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DualCaptions = api;
 })(typeof self !== 'undefined' ? self : this);
