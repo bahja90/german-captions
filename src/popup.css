@@ -78,3 +78,7 @@ kbd { display: inline-block; min-width: 20px; text-align: center; font: 600 11px
 .val { width: 38px; text-align: right; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .sizerow + .sizerow { border-top: 1px solid var(--line); }
 #bg button { padding: 4px 8px; font-size: 12px; }
+
+/* One-click setup of Chrome's free translator */
+.btsetup { padding: 8px 12px; }
+.btsetup iframe { display: block; width: 100%; height: 76px; border: 0; }

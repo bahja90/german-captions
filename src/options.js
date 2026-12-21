@@ -6,6 +6,7 @@ async function init() {
   $('#deepgramKey').value = deepgramKey;
   $('#anthropicKey').value = anthropicKey;
   $('#geminiKey').value = geminiKey;
+  if (deeplKey || deepgramKey || anthropicKey || geminiKey || location.hash === '#keys') $('#keysBox').open = true;
   const { smartSpeakers = true, llmModel = 'gemini-3.5-flash' } = await chrome.storage.sync.get(['smartSpeakers', 'llmModel']);
   $('#smartSpeakers').checked = smartSpeakers;
   $('#smartSpeakers').addEventListener('change', (e) => chrome.storage.sync.set({ smartSpeakers: e.target.checked }));

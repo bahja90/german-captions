@@ -8,7 +8,7 @@ Shows German captions and English captions together on YouTube. Click any German
 2. In Chrome, open `chrome://extensions`.
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and pick the unzipped `german-captions` folder (the one that contains `manifest.json`).
-5. The settings page opens. Add your **DeepL API key** (free at deepl.com/pro-api) for good English. It works without one, using YouTube's machine translation.
+5. The settings page opens. Press **Set up free translation** once: Chrome downloads its built-in German translator (about half a minute). No account or key is needed. Keys for extra features are under **Optional extras**.
 6. Pin the extension (puzzle icon → pin) so the menu is one click away.
 
 ## Use it
@@ -33,6 +33,9 @@ Buttons at the top left of the video, plus keyboard shortcuts: **A** previous li
 - **Per show**: German / translation choice, translation language and timing nudge are remembered for each Netflix show or YouTube channel.
 - **Audio language changes** are noticed: switching Netflix (or a multi-audio YouTube video) to another audio language shows a note, and Live listen warns when a part doesn't sound German.
 - **Steady live captions**: in Live listen, a line waits (up to a second) for its translation so both appear together, and the card no longer jumps in width.
+
+## Free translation, no keys (v0.9)
+Translations come from the translator built into Chrome (Chrome 138 or newer). It runs on your computer, so it's free, has no daily limit, can't be blocked like the free Google Translate service, and works offline. Chrome only downloads a language after a click in one of the extension's own pages, so the first time you watch, a small note on the video offers **Set up free translation** (it's also in the toolbar menu and Settings). Each target language (English, Arabic) downloads once. Order of preference: DeepL (if you add a key), Netflix's own subtitles in your language, Chrome's translator, then free Google Translate and your Google AI key as backups. The toolbar menu says which one is in use.
 
 ## English or Arabic
 The translation can be **English or Arabic**. Switch it with **Translate into** in the toolbar menu (or Settings → Translation). Arabic changes the line under each German caption (shown right to left), the meaning in word cards (dictionary meanings are translated into Arabic; hover one to see the English original), the ✨ explainer (notes in Arabic), and Live listen. On Netflix the extension uses Netflix's own Arabic subtitles when the title has them, otherwise DeepL (if a key is set), free Google Translate, or your free Google AI key. On YouTube it uses YouTube's Arabic machine translation first, then upgrades it the same way.
