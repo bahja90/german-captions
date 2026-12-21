@@ -1,4 +1,4 @@
-/* ===== Dual Captions on other video sites ===== */
+/* ===== Zweizeile on other video sites ===== */
 /* While German captions are showing, hide the site's own subtitles so they don't overlap. */
 html.dc-active video::cue { color: transparent !important; background: transparent !important; text-shadow: none !important; }
 html.dc-active video::-webkit-media-text-track-container { visibility: hidden !important; }

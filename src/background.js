@@ -632,6 +632,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case 'has-deepl':
         return { yes: !!(await getKeys()).deeplKey };
+      case 'open-setup':
+        // On-video setup button when the frame can't show: Settings has the same one-click setup.
+        chrome.tabs.create({ url: chrome.runtime.getURL('src/options.html#translation') });
+        return { ok: true };
       case 'open-options':
         // Sent when a feature needs a key: open Settings with the keys section unfolded.
         chrome.tabs.create({ url: chrome.runtime.getURL('src/options.html#keys') });

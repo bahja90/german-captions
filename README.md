@@ -1,6 +1,6 @@
-# Dual Captions: German + English (v0.1, YouTube)
+# Zweizeile: German captions with English or Arabic
 
-Shows German captions and English captions together on YouTube. Click any German word to see what it means.
+Zweizeile ("two lines") shows the German line and its translation together on any video site. Click any German word to see what it means.
 
 ## Install (2 minutes)
 

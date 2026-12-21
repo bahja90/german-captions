@@ -177,10 +177,23 @@
       setupFrame, close);
     notice.classList.add('dc-notice-setup');
     notice.style.display = '';
+    // The frame answers within a moment. If it doesn't (blocked or removed by another
+    // extension), offer the same one-click setup in Settings instead.
+    setupFrame.dataset.wait = '1';
+    clearTimeout(renderSetupNotice.t);
+    renderSetupNotice.t = setTimeout(() => {
+      if (setupFrame && setupFrame.isConnected && !setupFrame.dataset.wait) return;
+      const b = el('button', 'dc-setup-btn', 'Set up free translation');
+      b.addEventListener('click', () => send({ type: 'open-setup' }));
+      if (setupFrame && setupFrame.isConnected) setupFrame.replaceWith(b);
+      else notice.insertBefore(b, notice.querySelector('.dc-notice-x'));
+      setupFrame = null;
+    }, 4000);
   }
   window.addEventListener('message', (ev) => {
     if (!setupFrame || ev.source !== setupFrame.contentWindow || !ev.data) return;
     const st = ev.data.dcSetup;
+    delete setupFrame.dataset.wait;
     if (st === 'ready' || st === 'unsupported') {
       setTimeout(() => { state.btSetup = false; renderNotice(); }, st === 'ready' ? 2500 : 0);
     }
@@ -401,7 +414,7 @@
         state.message = 'This video has no German captions. Use "Live listen" in the extension menu.';
         ensureOverlay();
         show('', '');
-        setBadge('No German captions here. Open Dual Captions and press "Live listen".', 6000);
+        setBadge('No German captions here. Open Zweizeile and press "Live listen".', 6000);
       }
       applySettings();
     } else if (msg.type === 'meta') {
