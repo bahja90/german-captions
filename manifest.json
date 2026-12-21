@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Dual Captions: German + English / Arabic",
-  "short_name": "Dual Captions",
-  "version": "0.8.0",
+  "name": "Zweizeile: German captions with English or Arabic",
+  "short_name": "Zweizeile",
+  "version": "0.9.0",
   "description": "German captions with an English or Arabic translation on any video site: YouTube, Netflix, Disney+, Prime Video, Hulu, Crunchyroll and more. Click any German word to see its meaning.",
   "icons": {
     "16": "icons/icon16.png",
@@ -11,7 +11,7 @@
   },
   "action": {
     "default_popup": "src/popup.html",
-    "default_title": "Dual Captions"
+    "default_title": "Zweizeile"
   },
   "options_page": "src/options.html",
   "commands": {
@@ -111,6 +111,16 @@
       ],
       "run_at": "document_idle",
       "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/setup.html"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
     }
   ]
 }

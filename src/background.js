@@ -98,6 +98,30 @@ async function googleMany(texts, lang = 'en', source = 'de') {
   return out;
 }
 
+// Chrome's built-in translator: free, no key, runs on this computer (Chrome 138+). It lives in
+// the offscreen document because service workers can't use it. Each language pair is
+// downloaded once after a click in src/setup.html; until then it answers 'not-set-up'.
+async function builtinMany(texts, lang = 'en', source = 'de') {
+  await ensureOffscreen();
+  const r = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'bt-translate', texts, src: source, tgt: LANGS[lang].google });
+  if (!r || !r.ok) throw new Error((r && r.error) || 'built-in translator did not answer');
+  return r.t;
+}
+
+// Which pairs the current language needs: German → it, and English → it for dictionary meanings.
+function builtinPairs(lang) { return lang === 'en' ? [['de', 'en']] : [['de', LANGS[lang].google], ['en', LANGS[lang].google]]; }
+
+// { supported, ready }: ready = German → target language works without a click.
+async function builtinStatus(lang) {
+  try {
+    await ensureOffscreen();
+    const r = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'bt-status', pairs: builtinPairs(lang) });
+    if (!r || !r.supported) return { supported: false, ready: false };
+    const de = r.pairs['de>' + LANGS[lang].google];
+    return { supported: de !== 'unavailable', ready: de === 'available' };
+  } catch (_) { return { supported: false, ready: false }; }
+}
+
 // Subtitle translation with the free Gemini key: 80 lines per request, answered as a JSON list.
 const LLM_LANG = { en: 'natural, idiomatic English', ar: 'natural Arabic (clear Modern Standard Arabic, as in professional Arabic subtitles)' };
 function translatePrompt(lang, from = 'German') {
@@ -383,6 +407,7 @@ async function lookup(word, sentence, quick) {
     if (deeplKey) {
       try { return { text: (await deeplTranslate([word], deeplKey, sentence, lang))[0], source: 'DeepL' }; } catch (_) { /* fall through */ }
     }
+    try { return { text: (await builtinMany([word], lang))[0], source: 'Chrome' }; } catch (_) { /* fall through */ }
     try { return { text: await googleTranslateWord(word, lang), source: 'Google' }; } catch (_) { /* fall through */ }
     // Google blocked: the free Google AI key can still translate one word.
     try { return { text: (await llmTranslate([word], lang))[0], source: 'Google AI' }; } catch (_) { return null; }
@@ -409,6 +434,7 @@ async function translateDefinitions(entries, lang) {
     const { deeplKey } = await getKeys();
     let t = null;
     if (deeplKey) { try { t = await deeplTranslate(todo, deeplKey, null, lang, 'EN'); } catch (_) { t = null; } }
+    if (!t) { try { t = await builtinMany(todo, lang, 'en'); } catch (_) { t = null; } }
     if (!t) { try { t = await googleMany(todo, lang, 'en'); } catch (_) { t = null; } }
     if (!t || !t.every(Boolean)) { try { t = await llmTranslate(todo, lang, 'English dictionary'); } catch (_) { /* keep English */ } }
     if (t) todo.forEach((d, i) => { if (t[i]) defCache.set(lang + '|' + d, t[i]); });
@@ -423,14 +449,19 @@ async function translateDefinitions(entries, lang) {
 // ---------- Live speech-to-text ----------
 let liveTabId = null;
 
+let offscreenP = null;
 async function ensureOffscreen() {
   const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
   if (existing.length) return;
-  await chrome.offscreen.createDocument({
-    url: 'src/offscreen.html',
-    reasons: ['USER_MEDIA'],
-    justification: 'Capture tab audio to transcribe German speech into captions',
-  });
+  // Several translation requests can arrive at once: create the document only once.
+  if (!offscreenP) {
+    offscreenP = chrome.offscreen.createDocument({
+      url: 'src/offscreen.html',
+      reasons: ['USER_MEDIA'],
+      justification: 'Capture tab audio to transcribe German speech into captions, and translate captions with Chrome\'s built-in translator',
+    }).finally(() => { offscreenP = null; });
+  }
+  await offscreenP;
 }
 
 async function startLive(tabId, streamId) {
@@ -536,25 +567,35 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const lang = await targetLang();
         // Interim (still changing) text uses the free translator so it doesn't burn DeepL quota.
         if (msg.free) {
+          try { return { ok: true, source: 'chrome', lang, translations: await builtinMany(msg.texts, lang) }; } catch (_) { /* next */ }
           try { return { ok: true, source: 'google', lang, translations: await googleMany(msg.texts, lang) }; }
           catch (e) { return { ok: false, error: e.message }; }
         }
         if (!deeplKey) {
           if (!msg.allowFallback) return { ok: false, error: 'no-key' };
           const cacheKey = langKey(msg.cacheKey && 'g' + msg.cacheKey, lang);
+          let stale = null;
           if (cacheKey) {
             const hit = (await chrome.storage.local.get(cacheKey))[cacheKey];
-            if (hit && hit.n === msg.texts.length && hit.first === msg.texts[0]) return { ok: true, source: 'google', lang, translations: hit.t };
+            if (hit && hit.n === msg.texts.length && hit.first === msg.texts[0]) {
+              // Chrome's translations are kept; older Google ones are only a fallback, so a
+              // video translated before the free translator was set up gets upgraded.
+              if (hit.src === 'chrome') return { ok: true, source: 'chrome', lang, translations: hit.t };
+              stale = hit;
+            }
           }
-          let t = null, source = 'google', err = null;
-          try { t = await googleMany(msg.texts, lang); } catch (e) { err = e; }
+          let t = null, source = 'chrome', err = null, setup = false;
+          // 1. Chrome's own translator (free, on this computer). 2. Free Google Translate. 3. Google AI key.
+          try { t = await builtinMany(msg.texts, lang); } catch (e) { setup = e.message === 'not-set-up'; }
+          if (!t && stale) return { ok: true, source: stale.src || 'google', lang, translations: stale.t, setup };
+          if (!t) { source = 'google'; try { t = await googleMany(msg.texts, lang); } catch (e) { err = e; } }
           // Google blocked or failed: use the free Google AI (Gemini) key if there is one.
           if (!t) {
             try { t = await llmTranslate(msg.texts, lang); source = 'gemini'; } catch (e) { if (e.message !== 'no-key') err = new Error(err.message + '; Google AI: ' + e.message); }
           }
-          if (!t) return { ok: false, error: err.message };
-          if (cacheKey && t.every(Boolean)) { await chrome.storage.local.set({ [cacheKey]: { n: msg.texts.length, first: msg.texts[0], t, at: Date.now() } }); }
-          return { ok: true, source, lang, translations: t };
+          if (!t) return { ok: false, error: err.message, setup };
+          if (cacheKey && t.every(Boolean)) { await chrome.storage.local.set({ [cacheKey]: { n: msg.texts.length, first: msg.texts[0], t, src: source, at: Date.now() } }); }
+          return { ok: true, source, lang, translations: t, setup };
         }
         try { return { ok: true, source: 'deepl', lang, translations: await cachedBatch(langKey(msg.cacheKey, lang), msg.texts, deeplKey, lang) }; }
         catch (e) { return { ok: false, error: e.message }; }
@@ -581,10 +622,23 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           return { ok: true, data: JSON.parse(m ? m[0] : text) };
         } catch (e) { return { ok: false, error: e.message }; }
       }
+      case 'bt-status':
+        return { ...(await builtinStatus(msg.lang || await targetLang())), deepl: !!(await getKeys()).deeplKey };
+      case 'bt-ready': {
+        // setup.html finished downloading a language: retranslate what's on screen in every tab.
+        const tabs = await chrome.tabs.query({});
+        for (const t of tabs) chrome.tabs.sendMessage(t.id, { type: 'bt-ready' }).catch(() => {});
+        return { ok: true };
+      }
       case 'has-deepl':
         return { yes: !!(await getKeys()).deeplKey };
+      case 'open-setup':
+        // On-video setup button when the frame can't show: Settings has the same one-click setup.
+        chrome.tabs.create({ url: chrome.runtime.getURL('src/options.html#translation') });
+        return { ok: true };
       case 'open-options':
-        chrome.runtime.openOptionsPage();
+        // Sent when a feature needs a key: open Settings with the keys section unfolded.
+        chrome.tabs.create({ url: chrome.runtime.getURL('src/options.html#keys') });
         return { ok: true };
       case 'quick-words': {
         // Meanings of every word in a caption line at once, so hovering a word is instant.
@@ -595,6 +649,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         if (words.length) {
           let out = null;
           if (deeplKey) { try { out = await deeplTranslate(words, deeplKey, msg.sentence, lang); } catch (_) { /* next */ } }
+          if (!out) { try { out = await builtinMany(words, lang); } catch (_) { /* next */ } }
           if (!out) { try { out = await googleMany(words, lang); } catch (e) { err = e.message; } }
           if (!out || out.every((t) => !t)) { try { out = await llmTranslate(words, lang); } catch (e) { err = e.message; } }
           if (out) words.forEach((w, i) => { if (out[i]) quickCache.set(lang + '|' + w.toLowerCase(), out[i]); });

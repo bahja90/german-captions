@@ -2,36 +2,21 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>Dual Captions settings</title>
+<title>Zweizeile settings</title>
 <link rel="stylesheet" href="ui.css">
 </head>
 <body class="options">
-  <header><img src="../icons/icon48.png" alt=""><h1>Dual Captions settings</h1></header>
+  <header><img src="../icons/icon48.png" alt=""><h1>Zweizeile settings</h1></header>
 
-  <section>
-    <h2>API keys</h2>
-    <p class="hint">Keys stay in this browser only. Both services have free tiers.</p>
-    <label class="field"><span>DeepL API key <a href="https://www.deepl.com/pro-api" target="_blank">get a free key</a></span>
-      <input id="deeplKey" type="password" placeholder="xxxxxxxx-xxxx-…:fx" autocomplete="off"></label>
-    <p class="hint">Gives much better English and Arabic than YouTube's machine translation. The free plan covers about 500,000 characters a month, roughly 25 to 40 hours of video.</p>
-    <label class="field"><span>Deepgram API key <a href="https://console.deepgram.com/signup" target="_blank">get a key</a></span>
-      <input id="deepgramKey" type="password" placeholder="Only needed for Live listen" autocomplete="off"></label>
-    <p class="hint">Used only for Live listen on videos without German captions. Costs roughly €0.25 to €0.45 per hour of listening; new accounts get free credit.</p>
-    <label class="field"><span>Google AI key (free) <a href="https://aistudio.google.com/apikey" target="_blank">get a free key</a></span>
-      <input id="geminiKey" type="password" placeholder="AIza… (shows who is speaking)" autocomplete="off"></label>
-    <p class="hint">Used to read YouTube's auto-generated German captions, add punctuation and work out who is speaking, so each person gets their own line. Free: sign in with a Google account and create a key, no card needed. Google's free tier may use the (public) caption text to improve its products. Results are cached per video.</p>
-    <label class="field"><span>Anthropic API key (optional, paid) <a href="https://console.anthropic.com/settings/keys" target="_blank">get a key</a></span>
-      <input id="anthropicKey" type="password" placeholder="sk-ant-… only if you pick Claude below" autocomplete="off"></label>
-    <button id="saveKeys">Save keys</button> <span id="saved" class="ok"></span>
-  </section>
-
-  <section>
+  <section id="translation">
     <h2>Translation</h2>
     <label class="field"><span>Translate German into</span>
       <select id="targetLang"><option value="en">English</option><option value="ar">Arabic (العربية)</option></select>
     </label>
     <p class="hint">Changes the line under each German caption, word meanings and the explainer. You can also switch it in the toolbar menu.</p>
-    <label class="radio"><input type="radio" name="translator" value="auto"> DeepL when a key is set, otherwise Netflix's own subtitles in your language or free Google Translate</label>
+    <iframe class="btframe" src="setup.html?in=page" allow="translator" title="Set up free translation"></iframe>
+    <p class="hint">Everything works without accounts or keys. Translation runs inside Chrome on your computer, so it's free, has no daily limit and keeps working offline.</p>
+    <label class="radio"><input type="radio" name="translator" value="auto"> Best available: DeepL if you add a key, otherwise Netflix's own subtitles in your language, otherwise Chrome's free translator</label>
     <label class="radio"><input type="radio" name="translator" value="youtube"> On YouTube, always YouTube's machine translation (free, no key)</label>
   </section>
 
@@ -53,11 +38,30 @@
 
   <section>
     <h2>Who is speaking</h2>
-    <label class="radio"><input type="checkbox" id="smartSpeakers"> Split auto-captions into speaker turns (needs a key above)</label>
+    <label class="radio"><input type="checkbox" id="smartSpeakers"> Split auto-captions into speaker turns (needs a Google AI key, under Optional extras)</label>
     <label class="radio"><input type="radio" name="llmModel" value="gemini-3.5-flash"> Gemini 3.5 Flash: free, recommended</label>
     <label class="radio"><input type="radio" name="llmModel" value="gemini-3.8-flash"> Gemini 3.8 Flash: free, newest, try it if the first is slow or limited</label>
     <label class="radio"><input type="radio" name="llmModel" value="claude-haiku-5-5"> Claude Haiku 5.5: paid, about 1 cent per 10-minute video</label>
     <label class="radio"><input type="radio" name="llmModel" value="claude-sonnet-5-5"> Claude Sonnet 5.5: paid, most accurate, about 3 times the cost</label>
+  </section>
+
+  <section>
+    <details id="keysBox">
+    <summary><h2>Optional extras (API keys)</h2></summary>
+    <p class="hint">You don't need any of these. Each one adds a feature: DeepL gives more natural translations, Google AI (free) shows who is speaking in auto-captions and powers ✨ Explain, and Deepgram powers Live listen for videos without German subtitles. Keys stay in this browser only.</p>
+    <label class="field"><span>DeepL API key <a href="https://www.deepl.com/pro-api" target="_blank">get a free key</a></span>
+      <input id="deeplKey" type="password" placeholder="xxxxxxxx-xxxx-…:fx" autocomplete="off"></label>
+    <p class="hint">More natural English and Arabic than the free translator. The free plan covers about 500,000 characters a month, roughly 25 to 40 hours of video.</p>
+    <label class="field"><span>Deepgram API key <a href="https://console.deepgram.com/signup" target="_blank">get a key</a></span>
+      <input id="deepgramKey" type="password" placeholder="Only needed for Live listen" autocomplete="off"></label>
+    <p class="hint">Used only for Live listen on videos without German captions. Costs roughly €0.25 to €0.45 per hour of listening; new accounts get free credit.</p>
+    <label class="field"><span>Google AI key (free) <a href="https://aistudio.google.com/apikey" target="_blank">get a free key</a></span>
+      <input id="geminiKey" type="password" placeholder="AIza… (shows who is speaking)" autocomplete="off"></label>
+    <p class="hint">Used to read YouTube's auto-generated German captions, add punctuation and work out who is speaking, so each person gets their own line. Free: sign in with a Google account and create a key, no card needed. Google's free tier may use the (public) caption text to improve its products. Results are cached per video.</p>
+    <label class="field"><span>Anthropic API key (optional, paid) <a href="https://console.anthropic.com/settings/keys" target="_blank">get a key</a></span>
+      <input id="anthropicKey" type="password" placeholder="sk-ant-… only if you pick Claude below" autocomplete="off"></label>
+    <button id="saveKeys">Save keys</button> <span id="saved" class="ok"></span>
+    </details>
   </section>
 
   <section>

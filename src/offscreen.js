@@ -1,5 +1,5 @@
 // Offscreen document: captures the tab's audio, keeps it audible, and streams
-// it to Deepgram for live German speech-to-text.
+// it to Deepgram for live German speech-to-text. It also runs Chrome's built-in translator.
 let stream = null, playCtx = null, capCtx = null, node = null, socket = null, stopping = false;
 // Wall-clock time (ms) of the first audio sent to Deepgram: Deepgram's word times count from
 // there, so word time + t0 = when it was heard. The page maps that to a video time.
@@ -74,8 +74,60 @@ async function stop() {
   stream = playCtx = capCtx = node = socket = null;
 }
 
-chrome.runtime.onMessage.addListener((msg) => {
+// ---------- Chrome's built-in translator (free, runs on this computer, no key) ----------
+// The language model downloads once per language pair, and Chrome only allows that download
+// right after a click in one of the extension's own pages (src/setup.html). After that this
+// document can translate without any click.
+const translators = new Map();
+function getTranslator(src, tgt) {
+  const k = src + '>' + tgt;
+  if (!translators.has(k)) {
+    translators.set(k, (async () => {
+      if (!('Translator' in self)) throw new Error('unsupported');
+      const a = await Translator.availability({ sourceLanguage: src, targetLanguage: tgt });
+      if (a === 'unavailable') throw new Error('unsupported');
+      if (a !== 'available') throw new Error('not-set-up');
+      return Translator.create({ sourceLanguage: src, targetLanguage: tgt });
+    })().catch((e) => { translators.delete(k); throw e; }));
+  }
+  return translators.get(k);
+}
+
+async function builtinTranslate(texts, src, tgt) {
+  const tr = await getTranslator(src, tgt);
+  const out = new Array(texts.length).fill('');
+  let next = 0;
+  // A few lines at a time: each line takes a few milliseconds on the computer's own model.
+  const worker = async () => {
+    while (next < texts.length) {
+      const i = next++;
+      const t = String(texts[i] || '').replace(/\s*\n\s*/g, ' ').trim();
+      if (t) out[i] = await tr.translate(t);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return out;
+}
+
+async function builtinStatus(pairs) {
+  if (!('Translator' in self)) return { supported: false };
+  const out = {};
+  for (const [src, tgt] of pairs) {
+    try { out[src + '>' + tgt] = await Translator.availability({ sourceLanguage: src, targetLanguage: tgt }); }
+    catch (_) { out[src + '>' + tgt] = 'unavailable'; }
+  }
+  return { supported: true, pairs: out };
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.target !== 'offscreen') return;
   if (msg.type === 'start') start(msg.streamId, msg.key).catch((e) => report('asr-error', { message: String(e.message || e) }));
   else if (msg.type === 'stop') stop();
+  else if (msg.type === 'bt-translate') {
+    builtinTranslate(msg.texts || [], msg.src, msg.tgt).then((t) => reply({ ok: true, t }), (e) => reply({ ok: false, error: String(e && e.message || e) }));
+    return true;
+  } else if (msg.type === 'bt-status') {
+    builtinStatus(msg.pairs || []).then(reply, () => reply({ supported: false }));
+    return true;
+  }
 });

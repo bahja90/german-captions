@@ -75,7 +75,7 @@ async function init() {
     const map = {
       idle: 'Open a video to start.',
       loading: 'Loading German captions…',
-      ready: `German ${st.isAuto ? 'auto-captions' : 'subtitles'} ready · ${st.cueCount} lines · ${trName} by ${st.englishSource === 'deepl' ? 'DeepL' : st.englishSource === 'google' ? 'Google Translate' : st.englishSource === 'youtube' ? 'YouTube' : st.englishSource === 'netflix' ? 'Netflix' : st.englishSource === 'site' ? 'the site' : st.englishSource === 'gemini' ? 'Google AI' : '…'}`,
+      ready: `German ${st.isAuto ? 'auto-captions' : 'subtitles'} ready · ${st.cueCount} lines · ${trName} by ${st.englishSource === 'deepl' ? 'DeepL' : st.englishSource === 'google' ? 'Google Translate' : st.englishSource === 'chrome' ? 'Chrome (free, on this computer)' : st.englishSource === 'youtube' ? 'YouTube' : st.englishSource === 'netflix' ? 'Netflix' : st.englishSource === 'site' ? 'the site' : st.englishSource === 'gemini' ? 'Google AI' : '…'}`,
       'no-german': 'No German subtitles here. Try Live listen.',
       error: 'Problem: ' + st.message,
       live: 'Live listening is on.',
@@ -125,3 +125,9 @@ $('#live').addEventListener('click', async () => {
 });
 
 init();
+
+// Chrome's free built-in translator not downloaded yet: show the one-click setup here too.
+chrome.runtime.sendMessage({ type: 'bt-status' }, (r) => {
+  if (chrome.runtime.lastError || !r || !r.supported || r.ready || r.deepl) return;
+  $('#btSetup').hidden = false;
+});

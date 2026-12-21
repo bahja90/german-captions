@@ -35,3 +35,11 @@ td:nth-child(3) { color: #888; }
 .due { font-weight: 400; font-size: 12px; color: #888; }
 .due.has { background: var(--accent); color: #111; border-radius: 10px; padding: 1px 8px; font-weight: 600; }
 .field select { padding: 6px 8px; border-radius: 6px; font: inherit; }
+
+.btframe { display: block; width: 100%; height: 44px; border: 0; margin: 4px 0 2px; }
+details > summary { cursor: pointer; list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary h2 { display: inline; margin: 0; }
+details > summary::before { content: '▸ '; color: #888; }
+details[open] > summary::before { content: '▾ '; }
+details[open] > summary { margin-bottom: 8px; }

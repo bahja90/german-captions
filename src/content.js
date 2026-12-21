@@ -145,7 +145,8 @@
     renderMatch();
     if (!notice) return;
     const d = state.dub;
-    if (!d || d.closed || state.live.on || dubReady() || !settings.enabled) { notice.style.display = 'none'; return; }
+    if (!d || d.closed || state.live.on || dubReady() || !settings.enabled) { renderSetupNotice(); return; }
+    notice.classList.remove('dc-notice-setup');
     const from = d.original ? 'the ' + d.original + ' original' : 'the original language';
     const close = el('button', 'dc-notice-x', '✕', { title: 'Hide' });
     close.addEventListener('click', () => { d.closed = true; renderNotice(); });
@@ -157,6 +158,46 @@
     notice.style.display = '';
   }
   const LIVE_KEY = /Mac/i.test(navigator.platform) ? '⌥⇧L' : 'Alt+Shift+L';
+
+  // Chrome's built-in translator isn't downloaded yet: offer the one-click setup on the video.
+  // The button sits in a small frame of the extension's own page, because Chrome only lets the
+  // extension download the language after a click inside one of its own pages.
+  let setupFrame = null;
+  function renderSetupNotice() {
+    if (!state.btSetup || state.btClosed || state.live.on || !settings.enabled || !state.cues.length) {
+      notice.style.display = 'none'; notice.classList.remove('dc-notice-setup'); return;
+    }
+    if (notice.classList.contains('dc-notice-setup') && notice.style.display !== 'none') return;
+    const close = el('button', 'dc-notice-x', '✕', { title: 'Hide' });
+    close.addEventListener('click', () => { state.btClosed = true; renderNotice(); });
+    setupFrame = el('iframe', 'dc-setup-frame', null, { src: chrome.runtime.getURL('src/setup.html'), allow: 'translator', title: 'Set up free translation' });
+    notice.replaceChildren(
+      el('div', 'dc-notice-t', 'Better ' + langName() + ' for free, with no key'),
+      el('div', 'dc-notice-b', 'Chrome has a translator built in that runs on your computer. It needs a one-time download.'),
+      setupFrame, close);
+    notice.classList.add('dc-notice-setup');
+    notice.style.display = '';
+    // The frame answers within a moment. If it doesn't (blocked or removed by another
+    // extension), offer the same one-click setup in Settings instead.
+    setupFrame.dataset.wait = '1';
+    clearTimeout(renderSetupNotice.t);
+    renderSetupNotice.t = setTimeout(() => {
+      if (setupFrame && setupFrame.isConnected && !setupFrame.dataset.wait) return;
+      const b = el('button', 'dc-setup-btn', 'Set up free translation');
+      b.addEventListener('click', () => send({ type: 'open-setup' }));
+      if (setupFrame && setupFrame.isConnected) setupFrame.replaceWith(b);
+      else notice.insertBefore(b, notice.querySelector('.dc-notice-x'));
+      setupFrame = null;
+    }, 4000);
+  }
+  window.addEventListener('message', (ev) => {
+    if (!setupFrame || ev.source !== setupFrame.contentWindow || !ev.data) return;
+    const st = ev.data.dcSetup;
+    delete setupFrame.dataset.wait;
+    if (st === 'ready' || st === 'unsupported') {
+      setTimeout(() => { state.btSetup = false; renderNotice(); }, st === 'ready' ? 2500 : 0);
+    }
+  });
 
 
   // ---------- Word status (new / learning / known) and frequency ----------
@@ -352,7 +393,9 @@
       state.englishSource = res.source || 'deepl';
       state.activeIndex = -2;
       schedulePanel();
+      if (res.setup !== undefined && res.setup !== state.btSetup) { state.btSetup = res.setup; renderNotice(); }
     } else if (res && res.error && res.error !== 'no-key') {
+      if (res.setup) { state.btSetup = true; renderNotice(); }
       setBadge('Translation: ' + res.error + (state.englishSource === 'youtube' ? ' (using YouTube’s translation)' : ''), 6000);
     }
   }
@@ -371,7 +414,7 @@
         state.message = 'This video has no German captions. Use "Live listen" in the extension menu.';
         ensureOverlay();
         show('', '');
-        setBadge('No German captions here. Open Dual Captions and press "Live listen".', 6000);
+        setBadge('No German captions here. Open Zweizeile and press "Live listen".', 6000);
       }
       applySettings();
     } else if (msg.type === 'meta') {
@@ -440,14 +483,14 @@
   function startSmart(videoId, json, rawCues) {
     const lines = DC.asrLineList(json);
     if (!lines.length) return;
-    state.smart = { videoId, lines, rawCues, chunks: [], busy: false, noKey: false, failed: 0, model: settings.llmModel };
-    const n = Math.ceil(lines.length / CHUNK_LINES);
-    for (let k = 0; k < n; k++) state.smart.chunks.push({ status: 'idle', units: null, turns: null });
+    const bounds = DC.chunkBounds(lines, CHUNK_LINES);
+    state.smart = { videoId, lines, rawCues, bounds, chunks: [], busy: false, noKey: false, failed: 0, model: settings.llmModel };
+    for (let k = 0; k < bounds.length - 1; k++) state.smart.chunks.push({ status: 'idle', units: null, turns: null });
     pumpSmart();
   }
 
   function chunkRange(sm, k) {
-    const from = k * CHUNK_LINES, to = Math.min(sm.lines.length, from + CHUNK_LINES);
+    const from = sm.bounds[k], to = sm.bounds[k + 1];
     const t0 = k === 0 ? 0 : sm.lines[from][0].start - 0.1;
     const t1 = to >= sm.lines.length ? Infinity : sm.lines[to][0].start - 0.1;
     return { from, to, t0, t1 };
@@ -1780,6 +1823,10 @@
     else if (msg.type === 'live') setLive(msg.on);
     else if (msg.type === 'live-error') { setLive(false); setBadge('Live listening: ' + msg.message, 7000); }
     else if (msg.type === 'reload') window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+    else if (msg.type === 'bt-ready') {
+      // The free translator was just set up (here or in another tab): translate again with it.
+      if (state.cues.length && !state.live.on) window.postMessage({ source: FROM_CONTENT, type: 'reload' }, location.origin);
+    }
   });
 
   chrome.storage.sync.get(DEFAULTS, (s) => { settings = { ...DEFAULTS, ...s }; applySettings(); recolorWords(); postConfig(); });
