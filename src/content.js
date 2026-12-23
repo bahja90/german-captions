@@ -120,7 +120,7 @@
     if (!m) return;
     let text = '', kind = '', tip = '';
     if (SITE === 'netflix') {
-      if (state.live.on) { text = '🎤 Live'; kind = 'live'; tip = 'Captions from the German audio, about half a second behind'; }
+      if (state.live.on) { text = 'Live'; kind = 'live'; tip = 'Captions from the German audio, about half a second behind'; }
       else if (state.dub && !dubReady()) {
         text = 'Dub · subtitles differ'; kind = 'warn';
         tip = 'Netflix’s German subtitles come from the ' + (state.dub.original || 'original') + ' script, not the German dub. Press ' + LIVE_KEY + ' for Live listen.';
@@ -132,7 +132,7 @@
       }
     }
     if (SITE === 'generic') {
-      if (state.live.on) { text = '🎤 Live'; kind = 'live'; tip = 'Captions from the German audio, about half a second behind'; }
+      if (state.live.on) { text = 'Live'; kind = 'live'; tip = 'Captions from the German audio, about half a second behind'; }
       else if (state.status === 'ready') { text = 'Site subtitles'; kind = 'ok'; tip = 'German subtitles from this site. If they don’t match the voices, press ' + LIVE_KEY + ' for Live listen.'; }
     }
     m.textContent = text;
