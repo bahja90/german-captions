@@ -1201,7 +1201,7 @@
       saveBtn.classList.add('on');
       saveBtn.title = 'Saved';
       if (statusOf(key) === 'n') { await setWordStatus(key, 'l'); syncSeg(); }
-      await send({ type: 'save-word', entry: { word, translation: (res && res.translation) || '', sentence, videoId: state.videoId, t: v ? vt(v) : 0, at: Date.now() } });
+      await send({ type: 'save-word', entry: { word, translation: (res && res.translation) || '', sentence, videoId: state.videoId, url: lineUrl(v ? vt(v) : 0), t: v ? vt(v) : 0, at: Date.now() } });
     });
   }
 

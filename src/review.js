@@ -2,6 +2,13 @@ const $ = (s) => document.querySelector(s);
 const SPEAK = 'M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z';
 let queue = [], total = 0, doneCount = 0, cur = null, revealed = false;
 
+// Link back to where a word was saved. Older entries only have a YouTube id; newer ones keep
+// the page address (Netflix and other sites too). Only http(s) links are ever shown.
+function wordLink(w) {
+  if (w.url) { try { const u = new URL(w.url); if (u.protocol === 'https:' || u.protocol === 'http:') return u.href; } catch (_) { /* ignore */ } return ''; }
+  if (w.videoId && /^[\w-]{6,20}$/.test(w.videoId)) return 'https://www.youtube.com/watch?v=' + w.videoId + (w.t ? '&t=' + Math.max(0, Math.floor(w.t) - 2) + 's' : '');
+  return '';
+}
 function send(msg) { return chrome.runtime.sendMessage(msg).catch(() => null); }
 
 function svgIcon(d) {
@@ -87,7 +94,8 @@ function next() {
   $('#back').hidden = true; $('#show').hidden = false; $('#grades').hidden = true;
   for (const id of ['#translation', '#grammar', '#sentenceEn', '#defs']) $(id).textContent = '';
   const w = $('#watch');
-  if (cur.videoId) { w.hidden = false; w.href = 'https://www.youtube.com/watch?v=' + cur.videoId + (cur.t ? '&t=' + Math.max(0, Math.floor(cur.t) - 2) + 's' : ''); }
+  const link = wordLink(cur);
+  if (link) { w.hidden = false; w.href = link; }
   else w.hidden = true;
   const now = Date.now();
   document.querySelectorAll('#grades button').forEach((b) => { b.querySelector('small').textContent = DCSrs.label(cur, b.dataset.g, now); });
