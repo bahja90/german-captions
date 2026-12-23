@@ -39,7 +39,10 @@
       if (l.en) body.append(el('div', 'line-tr', l.en, { lang: l.lang || 'en', dir: 'auto' }));
       const meta = el('div', 'line-meta');
       const where = [l.show && l.show !== l.title ? l.show : '', l.title || '', stamp(l.t || 0)].filter(Boolean).join(' · ');
-      const a = el('a', '', where + ' ↗', { href: l.url, target: '_blank', rel: 'noopener' });
+      // Saved lines come from web pages: link only to http(s) addresses.
+      let href = '';
+      try { const u = new URL(l.url); if (u.protocol === 'https:' || u.protocol === 'http:') href = u.href; } catch (_) { /* no link */ }
+      const a = href ? el('a', '', where + ' ↗', { href, target: '_blank', rel: 'noopener noreferrer' }) : el('span', '', where);
       meta.append(a, el('span', '', ' · ' + new Date(l.at).toLocaleDateString()));
       body.append(meta);
       const hear = el('button', 'line-btn', '🔊', { title: 'Hear it' });
@@ -66,7 +69,9 @@
   // Review shortcuts (Space, 1, 2, 3) belong to the word cards, not this list.
   window.addEventListener('keydown', (e) => { if (document.body.classList.contains('lines-mode')) e.stopImmediatePropagation(); }, true);
   $('#linesCsv').addEventListener('click', () => {
-    const q = (s) => '"' + String(s || '').replace(/"/g, '""') + '"';
+    // One CSV cell. Caption text comes from websites, so a cell that starts with = + - @ or a
+    // tab could run as a formula in Excel or Sheets: prefix it with ' so it stays plain text.
+    const q = (s) => { let t = String(s == null ? '' : s); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; };
     const csv = 'German,Translation,Show,Title,Link\n' + lines.map((l) => [l.de, l.en, l.show, l.title, l.url].map(q).join(',')).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));

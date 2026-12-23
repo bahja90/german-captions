@@ -1,7 +1,8 @@
 const $ = (s) => document.querySelector(s);
 
 async function init() {
-  const { deeplKey = '', deepgramKey = '', anthropicKey = '', geminiKey = '' } = await chrome.storage.local.get(['deeplKey', 'deepgramKey', 'anthropicKey', 'geminiKey']);
+  // Keys are kept in the extension's own storage (src/secrets.js), out of reach of web pages.
+  const { deeplKey = '', deepgramKey = '', anthropicKey = '', geminiKey = '' } = await ZZSecrets.get();
   $('#deeplKey').value = deeplKey;
   $('#deepgramKey').value = deepgramKey;
   $('#anthropicKey').value = anthropicKey;
@@ -42,7 +43,7 @@ async function init() {
 }
 
 $('#saveKeys').addEventListener('click', async () => {
-  await chrome.storage.local.set({ deeplKey: $('#deeplKey').value.trim(), deepgramKey: $('#deepgramKey').value.trim(), anthropicKey: $('#anthropicKey').value.trim(), geminiKey: $('#geminiKey').value.trim() });
+  await ZZSecrets.set({ deeplKey: $('#deeplKey').value.trim(), deepgramKey: $('#deepgramKey').value.trim(), anthropicKey: $('#anthropicKey').value.trim(), geminiKey: $('#geminiKey').value.trim() });
   $('#saved').textContent = 'Saved. Reload your YouTube tab to use the new keys.';
   setTimeout(() => { $('#saved').textContent = ''; }, 5000);
 });
@@ -52,7 +53,12 @@ async function renderWords() {
   $('#count').textContent = savedWords.length ? `(${savedWords.length})` : '';
   const tb = $('#words tbody');
   tb.textContent = '';
-  if (!savedWords.length) { tb.innerHTML = '<tr><td colspan="4" class="hint">Click ☆ Save in a word popup to collect words here.</td></tr>'; return; }
+  if (!savedWords.length) {
+    const td = document.createElement('td');
+    td.colSpan = 4; td.className = 'hint'; td.textContent = 'Click ☆ Save in a word popup to collect words here.';
+    tb.textContent = ''; tb.append(document.createElement('tr')); tb.firstChild.append(td);
+    return;
+  }
   savedWords.forEach((w, i) => {
     const tr = document.createElement('tr');
     for (const v of [w.word, w.translation, w.sentence]) { const td = document.createElement('td'); td.textContent = v || ''; td.dir = 'auto'; tr.appendChild(td); }
@@ -67,9 +73,15 @@ $('#reviewBtn').addEventListener('click', () => chrome.tabs.create({ url: chrome
 
 $('#export').addEventListener('click', async () => {
   const { savedWords = [] } = await chrome.storage.local.get('savedWords');
-  const q = (s) => '"' + String(s || '').replace(/"/g, '""') + '"';
+  // One CSV cell. Caption text comes from websites, so a cell that starts with = + - @ or a
+// tab could run as a formula in Excel or Sheets: prefix it with ' so it stays plain text.
+  const q = (s) => { let t = String(s == null ? '' : s); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; };
+  const link = (w) => {
+    if (w.url) { try { const u = new URL(w.url); return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : ''; } catch (_) { return ''; } }
+    return w.videoId && /^[\w-]{6,20}$/.test(w.videoId) ? 'https://youtu.be/' + w.videoId : '';
+  };
   const csv = 'German,Translation,Sentence,Video\n' + savedWords.map((w) =>
-    [w.word, w.translation, w.sentence, w.videoId ? 'https://youtu.be/' + w.videoId : ''].map(q).join(',')).join('\n');
+    [w.word, w.translation, w.sentence, link(w)].map(q).join(',')).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
   a.download = 'german-words.csv';

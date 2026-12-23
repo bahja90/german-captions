@@ -1,6 +1,10 @@
 // Service worker: translation (DeepL), dictionary lookups (Wiktionary),
 // saved words, and starting/stopping live speech-to-text.
 
+// secrets.js: API keys in the extension's own IndexedDB (never readable by web pages or
+// content scripts). captions.js: the fixed speaker-structure prompt, so pages can't swap it.
+importScripts('secrets.js', 'captions.js');
+
 const SYNC_DEFAULTS = { targetLang: 'en', enabled: true, showDe: true, showEn: true, pauseOnClick: true, fontSize: 22, translator: 'auto', smartSpeakers: true, llmModel: 'gemini-3.5-flash', wordColors: true, knownTop: 0 };
 
 // Translation language: German captions are translated into English or Arabic.
@@ -16,7 +20,7 @@ async function targetLang() {
 function langKey(key, lang) { return key && lang !== 'en' ? key + ':' + lang : key; }
 
 async function getKeys() {
-  const { deeplKey = '', deepgramKey = '' } = await chrome.storage.local.get(['deeplKey', 'deepgramKey']);
+  const { deeplKey = '', deepgramKey = '' } = await ZZSecrets.get(['deeplKey', 'deepgramKey']);
   return { deeplKey: deeplKey.trim(), deepgramKey: deepgramKey.trim() };
 }
 
@@ -169,7 +173,7 @@ async function pruneCache() {
 
 // ---------- Claude (speaker structure) ----------
 async function claudeText({ system, user, model }) {
-  const { anthropicKey = '' } = await chrome.storage.local.get('anthropicKey');
+  const { anthropicKey = '' } = await ZZSecrets.get(['anthropicKey']);
   const key = anthropicKey.trim();
   if (!key) throw new Error('no-key');
   const body = { model, max_tokens: 4096, temperature: 0, system, messages: [{ role: 'user', content: user }] };
@@ -204,7 +208,7 @@ async function claudeText({ system, user, model }) {
 // Google AI Studio keys are free (no card). Free-tier models are rate limited, so a 429
 // is reported as 'rate-limited' and the caller waits and tries again.
 async function geminiText({ system, user, model }) {
-  const { geminiKey = '' } = await chrome.storage.local.get('geminiKey');
+  const { geminiKey = '' } = await ZZSecrets.get(['geminiKey']);
   const key = geminiKey.trim();
   if (!key) throw new Error('no-key');
   // Google's free models sometimes answer "high demand" (503). Try the chosen model, then the
@@ -254,7 +258,7 @@ async function llmText(args) {
 
 // Use whichever provider has a key if the chosen one has none. Returns null when no key at all.
 async function pickModel(model) {
-  const { anthropicKey = '', geminiKey = '' } = await chrome.storage.local.get(['anthropicKey', 'geminiKey']);
+  const { anthropicKey = '', geminiKey = '' } = await ZZSecrets.get(['anthropicKey', 'geminiKey']);
   if (model.startsWith('claude') && !anthropicKey.trim()) return geminiKey.trim() ? 'gemini-3.5-flash' : null;
   if (model.startsWith('gemini') && !geminiKey.trim()) return anthropicKey.trim() ? 'claude-haiku-5-5' : null;
   return model;
@@ -540,8 +544,31 @@ chrome.alarms && chrome.alarms.create('dev-check', { periodInMinutes: 0.5 });
 chrome.alarms && chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'dev-check') devCheck(); });
 
 // ---------- Message router ----------
+// Content scripts run inside web pages, so a page that breaks out of its sandbox could send
+// anything a content script can. Treat their messages as untrusted: only extension pages may
+// start or stop audio capture or broadcast to tabs, only the offscreen document may report
+// speech results, and every size and model name is checked before it reaches a paid API.
+const EXT_ORIGIN = chrome.runtime.getURL('');
+const OFFSCREEN_URL = chrome.runtime.getURL('src/offscreen.html');
+const EXTENSION_ONLY = new Set(['live-start', 'live-stop', 'live-state', 'bt-ready', 'bt-status']);
+const OFFSCREEN_ONLY = new Set(['asr-result', 'asr-error']);
+const MODEL_RE = /^(gemini|claude)-[a-z0-9.-]{1,40}$/;
+const str = (v, max) => String(v == null ? '' : v).slice(0, max);
+function strList(v, maxItems, maxLen) {
+  if (!Array.isArray(v) || v.length > maxItems) return null;
+  return v.map((x) => str(x, maxLen));
+}
+// Links saved with words and lines: web addresses only (never javascript: or data:).
+function safeUrl(u) {
+  try { const x = new URL(String(u || '')); return x.protocol === 'https:' || x.protocol === 'http:' ? x.href.slice(0, 2000) : ''; } catch (_) { return ''; }
+}
+function fromExtensionPage(sender) { return sender.id === chrome.runtime.id && typeof sender.url === 'string' && sender.url.startsWith(EXT_ORIGIN); }
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (msg.target === 'offscreen') return false;
+  if (!msg || typeof msg !== 'object' || msg.target === 'offscreen') return false;
+  if (sender.id !== chrome.runtime.id) return false;
+  if (EXTENSION_ONLY.has(msg.type) && !fromExtensionPage(sender)) return false;
+  if (OFFSCREEN_ONLY.has(msg.type) && sender.url !== OFFSCREEN_URL) return false;
   (async () => {
     switch (msg.type) {
       case 'generic-inject': {
@@ -563,6 +590,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         devCheck();
         return (await chrome.storage.session.get('devStamp')).devStamp || null;
       case 'translate-batch': {
+        msg.texts = strList(msg.texts, 5000, 1000);
+        if (!msg.texts) return { ok: false, error: 'bad request' };
+        msg.cacheKey = msg.cacheKey ? str(msg.cacheKey, 300) : '';
         const { deeplKey } = await getKeys();
         const lang = await targetLang();
         // Interim (still changing) text uses the free translator so it doesn't burn DeepL quota.
@@ -602,15 +632,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case 'llm-turns': {
         // Use whichever provider has a key if the chosen one has none.
-        const { anthropicKey = '', geminiKey = '' } = await chrome.storage.local.get(['anthropicKey', 'geminiKey']);
-        let model = msg.model;
+        const { anthropicKey = '', geminiKey = '' } = await ZZSecrets.get(['anthropicKey', 'geminiKey']);
+        // The prompt is fixed here, not taken from the page; only the caption text comes from it.
+        let model = MODEL_RE.test(msg.model || '') ? msg.model : 'gemini-3.5-flash';
+        const user = str(msg.user, 20000);
+        if (!user) return { ok: false, error: 'empty' };
         if (model.startsWith('claude') && !anthropicKey.trim() && geminiKey.trim()) model = 'gemini-3.5-flash';
         else if (model.startsWith('gemini') && !geminiKey.trim() && anthropicKey.trim()) model = 'claude-haiku-5-5';
-        try { return { ok: true, text: await cachedClaude(msg.cacheKey, { system: msg.system, user: msg.user, model }) }; }
+        try { return { ok: true, text: await cachedClaude(str(msg.cacheKey, 300) + ':' + hashText(user), { system: DualCaptions.SYSTEM_PROMPT, user, model }) }; }
         catch (e) { return { ok: false, error: e.message }; }
       }
       case 'explain': {
-        const model = await pickModel(msg.model || 'gemini-3.5-flash');
+        const model = await pickModel(MODEL_RE.test(msg.model || '') ? msg.model : 'gemini-3.5-flash');
         if (!model) return { ok: false, error: 'no-key' };
         const sentence = String(msg.sentence || '').trim().slice(0, 600);
         if (!sentence) return { ok: false, error: 'empty' };
@@ -644,6 +677,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         // Meanings of every word in a caption line at once, so hovering a word is instant.
         const lang = await targetLang();
         const { deeplKey } = await getKeys();
+        msg.words = strList(msg.words, 200, 80);
+        if (!msg.words) return { ok: false, error: 'bad request' };
+        msg.sentence = str(msg.sentence, 1000);
+        if (quickCache.size > 5000) quickCache.clear();
         const words = [...new Set(msg.words)].filter((w) => !quickCache.has(lang + '|' + w.toLowerCase()));
         let err = null;
         if (words.length) {
@@ -658,15 +695,23 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         for (const w of msg.words) { const t = quickCache.get(lang + '|' + w.toLowerCase()); if (t) map[w.toLowerCase()] = t; }
         return { ok: true, lang, map, error: err };
       }
-      case 'lookup':
-        return lookup(msg.word, msg.sentence, msg.quick);
+      case 'lookup': {
+        const word = str(msg.word, 80).trim();
+        if (!word) return { translation: '', entries: [] };
+        return lookup(word, str(msg.sentence, 1000), !!msg.quick);
+      }
       case 'save-word': {
+        const e = msg.entry || {};
+        const entry = { word: str(e.word, 80).trim(), translation: str(e.translation, 500), sentence: str(e.sentence, 1000),
+          videoId: str(e.videoId, 300), url: safeUrl(e.url), t: Number(e.t) || 0, at: Number(e.at) || Date.now() };
+        if (!entry.word) return { ok: false };
         const { savedWords = [] } = await chrome.storage.local.get('savedWords');
-        if (!savedWords.some((w) => w.word === msg.entry.word)) savedWords.unshift(msg.entry);
+        if (!savedWords.some((w) => w.word === entry.word)) savedWords.unshift(entry);
         await chrome.storage.local.set({ savedWords: savedWords.slice(0, 2000) });
         return { ok: true };
       }
       case 'live-start':
+        if (!Number.isInteger(msg.tabId) || typeof msg.streamId !== 'string') return { ok: false, error: 'bad request' };
         return startLive(msg.tabId, msg.streamId);
       case 'live-stop':
         return stopLive();
