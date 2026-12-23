@@ -1,45 +1,46 @@
-:root { color-scheme: light dark; --accent: #e8b730; }
-body { font: 14px/1.45 "Segoe UI", Roboto, Arial, sans-serif; margin: 0; }
-header { display: flex; align-items: center; gap: 10px; }
-header img { width: 28px; height: 28px; }
-h1 { font-size: 17px; margin: 0; }
-h2 { font-size: 15px; margin: 0 0 8px; }
-button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #8884; background: #8881; cursor: pointer; }
-button:hover { background: #8883; }
-.hint { color: #888; font-size: 12px; margin: 4px 0 10px; }
-.ok { color: #2e9d4f; font-size: 12px; }
+/* Zweizeile settings page: "Quiet cinema" look, matching the toolbar menu. */
+:root { color-scheme: dark; --bg: #0f0f11; --panel: #17171a; --raise: #232327; --line: #ffffff12; --text: #f4f4f5; --muted: #8e8e96; --accent: #f5b841; }
+* { box-sizing: border-box; }
+body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif; margin: 0;
+  background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+a { color: var(--text); text-decoration-color: #ffffff40; text-underline-offset: 3px; }
+a:hover { text-decoration-color: var(--text); }
+header { display: flex; align-items: center; gap: 12px; }
+header img { width: 32px; height: 32px; border-radius: 8px; }
+h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+h2 { font-size: 15px; margin: 0 0 8px; font-weight: 650; }
+button { font: inherit; font-weight: 550; color: var(--text); padding: 7px 13px; border-radius: 9px; border: 0; background: var(--raise); cursor: pointer; transition: background .12s; }
+button:hover { background: #2e2e33; }
+button.primary { background: var(--text); color: #111; }
+button.primary:hover { background: #fff; }
+.hint { color: var(--muted); font-size: 12.5px; margin: 4px 0 10px; }
+.ok { color: #3ccf7e; font-size: 12.5px; }
 
-.popup { width: 300px; padding: 14px; }
-.popup header { margin-bottom: 10px; }
-.status { font-size: 12.5px; padding: 8px 10px; border-radius: 8px; background: #8881; margin-bottom: 10px; }
-.status.ready { background: #2e9d4f22; } .status.error { background: #d3303022; } .status.live { background: #e8b73033; }
-.row { display: flex; justify-content: space-between; align-items: center; padding: 5px 0; cursor: pointer; }
-.row input[type=range] { width: 120px; }
-.live { margin-top: 10px; border-top: 1px solid #8883; padding-top: 10px; }
-.live button { width: 100%; padding: 8px; font-weight: 600; }
-.live button.on { background: var(--accent); color: #111; border-color: transparent; }
-footer { margin-top: 6px; font-size: 12.5px; }
+.options { max-width: 760px; margin: 36px auto 60px; padding: 0 20px; }
+.options header { margin-bottom: 24px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 14px; }
+.field { display: block; margin-top: 10px; }
+.field span { display: block; font-weight: 600; margin-bottom: 5px; }
+.field a { font-weight: 400; font-size: 12px; margin-left: 6px; color: var(--muted); }
+.field input, .field select { width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--raise); color: var(--text); font: inherit; }
+.field select { width: auto; padding: 7px 9px; }
+.field input:focus, .field select:focus { outline: none; border-color: #ffffff40; }
+.radio { display: flex; align-items: baseline; gap: 9px; margin: 8px 0; cursor: pointer; }
+.radio input { accent-color: var(--text); flex: none; transform: translateY(1px); }
+table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td:nth-child(3) { color: var(--muted); }
+td button { padding: 3px 8px; background: transparent; color: var(--muted); }
+td button:hover { color: var(--text); background: var(--raise); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-.options { max-width: 760px; margin: 30px auto; padding: 0 20px; }
-.options header { margin-bottom: 20px; }
-section { border: 1px solid #8883; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-.field { display: block; margin-top: 8px; }
-.field span { display: block; font-weight: 600; margin-bottom: 4px; }
-.field a { font-weight: 400; font-size: 12px; margin-left: 6px; }
-.field input { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 6px; border: 1px solid #8886; font: inherit; }
-.radio { display: block; margin: 6px 0; }
-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
-th, td { text-align: left; padding: 6px; border-bottom: 1px solid #8882; vertical-align: top; }
-td:nth-child(3) { color: #888; }
-.review { width: 100%; margin-top: 10px; padding: 8px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
-.due { font-weight: 400; font-size: 12px; color: #888; }
-.due.has { background: var(--accent); color: #111; border-radius: 10px; padding: 1px 8px; font-weight: 600; }
-.field select { padding: 6px 8px; border-radius: 6px; font: inherit; }
-
-.btframe { display: block; width: 100%; height: 44px; border: 0; margin: 4px 0 2px; }
+.btframe { display: block; width: 100%; height: 44px; border: 0; margin: 6px 0 2px; }
 details > summary { cursor: pointer; list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
 details > summary h2 { display: inline; margin: 0; }
-details > summary::before { content: '▸ '; color: #888; }
-details[open] > summary::before { content: '▾ '; }
-details[open] > summary { margin-bottom: 8px; }
+details > summary::before { content: '›'; display: inline-block; width: 14px; color: var(--muted); transition: transform .15s; }
+details[open] > summary::before { transform: rotate(90deg); }
+details[open] > summary { margin-bottom: 10px; }
+.hint button { padding: 2px 9px; font-size: 12px; margin-left: 4px; }

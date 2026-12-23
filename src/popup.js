@@ -10,12 +10,24 @@ async function init() {
   const LANG = { en: { name: 'English', chip: 'English' }, ar: { name: 'Arabic', chip: 'العربية' } };
   const syncLang = (l) => {
     document.querySelectorAll('#lang button').forEach((b) => { b.classList.toggle('on', b.dataset.lang === l); b.setAttribute('aria-checked', String(b.dataset.lang === l)); });
-    $('#sub').textContent = 'German + ' + LANG[l].name;
     $('#trChip').textContent = LANG[l].chip;
     $('#trChip').lang = l;
     trName = LANG[l].name;
   };
   syncLang(LANG[s.targetLang] ? s.targetLang : 'en');
+  // German / Both / translation: one control for the two stored switches.
+  const syncShow = (de, tr) => {
+    const v = de && tr ? 'both' : de ? 'de' : 'tr';
+    document.querySelectorAll('#show button').forEach((b) => { b.classList.toggle('on', b.dataset.show === v); b.setAttribute('aria-checked', String(b.dataset.show === v)); });
+  };
+  syncShow(s.showDe !== false, s.showEn !== false || s.showDe === false);
+  $('#show').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const de = b.dataset.show !== 'tr', tr = b.dataset.show !== 'de';
+    chrome.storage.sync.set({ showDe: de, showEn: tr });
+    syncShow(de, tr);
+  });
   $('#lang').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -49,8 +61,12 @@ async function init() {
   const { savedWords = [] } = await chrome.storage.local.get('savedWords');
   const due = DCSrs.dueCount(savedWords, Date.now());
   const { savedLines = [] } = await chrome.storage.local.get('savedLines');
-  $('#due').textContent = savedWords.length ? (due ? due + ' words due' : 'All caught up') + (savedLines.length ? ' · ' + savedLines.length + ' lines' : '') : savedLines.length ? savedLines.length + ' saved lines' : 'Save words with ☆, lines with B';
-  $('#due').classList.toggle('has', due > 0);
+  const meta = [];
+  if (savedWords.length && !due) meta.push('All caught up');
+  if (savedLines.length) meta.push(savedLines.length + ' saved lines');
+  $('#due').textContent = !savedWords.length && !savedLines.length ? 'Save words with ☆, lines with B' : meta.join(' · ') || 'Spaced repetition';
+  $('#dueBadge').textContent = due + ' due';
+  $('#dueBadge').hidden = !(due > 0);
   $('#options').addEventListener('click', (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); });
   syncMaster();
   $('[data-key=enabled]').addEventListener('change', syncMaster);
@@ -88,12 +104,14 @@ async function init() {
     else if (st.dub && !liveOn) {
       setStatus('warn', 'These German subtitles are translated from the ' + st.dub + ' original, so they won’t match the German voices. Use Live listen below (' + (mac ? '⌥⇧L' : 'Alt+Shift+L') + ').');
       $('#live').classList.add('suggest');
-      $('#live .tmeta').textContent = 'Captions what the German voices say';
+      $('#liveMeta').textContent = 'Captions what the German voices say';
     }
   });
 }
 
 function showVals() {
+  // Paint the filled part of each slider track.
+  document.querySelectorAll('input[type=range]').forEach((el) => el.style.setProperty('--fill', ((el.value - el.min) / (el.max - el.min)) * 100 + '%'));
   $('#sizeVal').textContent = $('[data-key=fontSize]').value + 'px';
   const p = Number($('[data-key=capPos]').value);
   $('#posVal').textContent = p ? p + '%' : 'Auto';
@@ -105,10 +123,21 @@ function setStatus(kind, text) {
 }
 
 function renderLive() {
-  $('#liveIcon').textContent = liveOn ? '⏹' : '🎤';
+  $('#liveIcon').replaceChildren(liveOn ? STOP_ICON.cloneNode(true) : MIC_ICON);
   $('#liveName').textContent = liveOn ? 'Stop listening' : 'Live listen';
   $('#live').classList.toggle('on', liveOn);
 }
+
+const MIC_ICON = document.querySelector('#liveIcon svg');
+const STOP_ICON = (() => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'ic'); svg.setAttribute('width', '18'); svg.setAttribute('height', '18'); svg.setAttribute('viewBox', '0 0 24 24');
+  const r = document.createElementNS(ns, 'rect');
+  for (const [k, v] of Object.entries({ x: 6.5, y: 6.5, width: 11, height: 11, rx: 2 })) r.setAttribute(k, v);
+  svg.appendChild(r);
+  return svg;
+})();
 
 function syncMaster() { $('.master').classList.toggle('off', !$('[data-key=enabled]').checked); }
 

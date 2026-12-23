@@ -6,69 +6,67 @@
 </head>
 <body>
   <header class="head">
-    <img src="../icons/icon48.png" alt="">
-    <div class="title"><h1>Zweizeile</h1><span class="sub" id="sub">German + English</span></div>
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#202024"/><rect x="7.5" y="10.5" width="17" height="3.4" rx="1.7" fill="#fff"/><rect x="7.5" y="18" width="11.5" height="3.4" rx="1.7" fill="#f5b841"/></svg>
+    <div class="title"><h1>Zweizeile</h1>
+      <div id="status" class="status"><i class="dot"></i><span id="statusText">Checking this tab…</span></div></div>
     <button id="options" class="iconbtn" title="Settings and saved words" aria-label="Settings">
-      <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.62.06-.94s-.02-.63-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.31-.07.63-.07.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+      <svg class="ic" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
     </button>
   </header>
 
-  <div id="status" class="status"><i class="dot"></i><span id="statusText">Checking this tab…</span></div>
-  <section class="card btsetup" id="btSetup" hidden><iframe src="setup.html" allow="translator" title="Set up free translation"></iframe></section>
+  <section class="group btsetup" id="btSetup" hidden><iframe src="setup.html" allow="translator" title="Set up free translation"></iframe></section>
 
-  <section class="card master">
-    <label class="switchrow big"><span>Dual captions</span><input type="checkbox" class="switch" data-key="enabled"></label>
-    <div class="langrow"><span class="lbl">Translate into</span>
-      <div class="seg" id="lang" role="radiogroup" aria-label="Translate into">
+  <section class="group master">
+    <label class="row big"><span class="lbl">Dual captions</span><input type="checkbox" class="switch" data-key="enabled"></label>
+    <div class="row"><span class="lbl">Show</span>
+      <div class="seg" id="show" role="radiogroup" aria-label="Show">
+        <button data-show="de" role="radio">German</button><button data-show="both" role="radio">Both</button><button data-show="tr" role="radio" id="trChip">English</button>
+      </div>
+    </div>
+    <div class="row"><span class="lbl">Translate to</span>
+      <div class="seg" id="lang" role="radiogroup" aria-label="Translate to">
         <button data-lang="en" role="radio">English</button><button data-lang="ar" role="radio" lang="ar">العربية</button>
       </div>
     </div>
-    <div class="chips">
-      <label class="chip"><input type="checkbox" data-key="showDe"><span>🇩🇪 German</span></label>
-      <label class="chip"><input type="checkbox" data-key="showEn"><span id="trChip">English</span></label>
-    </div>
   </section>
 
-  <section class="card">
-    <div class="sizerow">
+  <section class="group">
+    <div class="row">
       <span class="lbl">Text size</span>
-      <span class="aa small">A</span>
-      <input type="range" min="14" max="40" step="1" data-key="fontSize">
-      <span class="aa large">A</span>
+      <input type="range" min="14" max="40" step="1" data-key="fontSize" aria-label="Text size">
       <span class="val" id="sizeVal"></span>
     </div>
-    <div class="sizerow">
-      <span class="lbl">Height on screen</span>
-      <span class="aa small">↓</span>
-      <input type="range" min="0" max="80" step="1" data-key="capPos" title="0 = automatic. You can also drag the caption card up or down.">
-      <span class="aa large">↑</span>
+    <div class="row">
+      <span class="lbl">Height</span>
+      <input type="range" min="0" max="80" step="1" data-key="capPos" aria-label="Height on screen" title="0 = automatic. You can also drag the captions up or down.">
       <span class="val" id="posVal"></span>
     </div>
-    <div class="sizerow">
+    <div class="row">
       <span class="lbl">Background</span>
       <div class="seg" id="bg" role="radiogroup" aria-label="Caption background">
         <button data-bg="none" role="radio">None</button><button data-bg="light" role="radio">Light</button><button data-bg="dark" role="radio">Dark</button>
       </div>
     </div>
-    <label class="switchrow"><span>Pause when I click a word</span><input type="checkbox" class="switch" data-key="pauseOnClick"></label>
-    <label class="switchrow"><span>Colour new and learning words <small class="legend"><i class="lg-common"></i>common, new <i class="lg-learning"></i>learning</small></span><input type="checkbox" class="switch" data-key="wordColors"></label>
+    <label class="row"><span class="lbl">Pause when I click a word</span><input type="checkbox" class="switch" data-key="pauseOnClick"></label>
+    <label class="row"><span class="lbl">Colour new words <small class="legend"><i class="lg-common"></i>common, new <i class="lg-learning"></i>learning</small></span><input type="checkbox" class="switch" data-key="wordColors"></label>
   </section>
 
-  <div class="tiles">
-    <button id="review" class="tile">
-      <span class="ticon">📚</span>
-      <span class="tname">Review</span>
-      <span id="due" class="tmeta"></span>
+  <section class="group">
+    <button id="review" class="act">
+      <span class="aico"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6.5" width="13.5" height="13.5" rx="2.5"/><path d="M7 3.5h11A2.5 2.5 0 0 1 20.5 6v11"/></svg></span>
+      <span class="atext"><b>Review words</b><span id="due" class="ameta"></span></span>
+      <span id="dueBadge" class="badge" hidden></span>
+      <svg class="ic chev" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6"/></svg>
     </button>
-    <button id="live" class="tile">
-      <span class="ticon" id="liveIcon">🎤</span>
-      <span class="tname" id="liveName">Live listen</span>
-      <span class="tmeta">For videos without German subtitles</span>
+    <button id="live" class="act">
+      <span class="aico" id="liveIcon"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
+      <span class="atext"><b id="liveName">Live listen</b><span class="ameta" id="liveMeta">For videos without German subtitles</span></span>
+      <svg class="ic chev" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6"/></svg>
     </button>
-  </div>
+  </section>
 
   <details class="keys">
-    <summary>Keyboard shortcuts</summary>
+    <summary><svg class="ic" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10.5 10h.01M14.5 10h.01M18 10h.01M7.5 14h9"/></svg>Keyboard shortcuts</summary>
     <div class="kgrid">
       <span><kbd>A</kbd> previous line</span><span><kbd>D</kbd> next line</span>
       <span><kbd>S</kbd> repeat line</span><span><kbd>Z</kbd> slow speed</span>
